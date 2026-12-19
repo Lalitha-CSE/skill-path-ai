@@ -72,8 +72,16 @@ def ensure_embedding_model_loaded() -> Dict[str, Any]:
             "error": "Out of memory while loading the embedding model. "
             "Try a paid Render instance (2 GB+ RAM).",
         }
+    except ImportError as exc:
+        return {
+            "loaded": False,
+            "error": (
+                "The sentence-transformers library is not installed. "
+                "Check requirements.txt and redeploy."
+            ),
+        }
     except Exception as exc:
-        return {"loaded": False, "error": str(exc)}
+        return {"loaded": False, "error": f"Failed to load embedding model: {exc}"}
 
 
 def _default_embedder() -> Callable[[Sequence[str]], np.ndarray]:
@@ -85,10 +93,20 @@ def _default_embedder() -> Callable[[Sequence[str]], np.ndarray]:
 
     def embed(texts: Sequence[str]) -> np.ndarray:
         model = _get_embedding_model()
-        # normalize_embeddings=True makes dot product == cosine similarity.
-        return model.encode(
-            list(texts), normalize_embeddings=True, convert_to_numpy=True
-        )
+        try:
+            # normalize_embeddings=True makes dot product == cosine similarity.
+            return model.encode(
+                list(texts), normalize_embeddings=True, convert_to_numpy=True
+            )
+        except MemoryError as exc:
+            raise MemoryError(
+                "Out of memory while generating embeddings. "
+                "Try uploading a smaller PDF."
+            ) from exc
+        except Exception as exc:
+            raise RuntimeError(
+                f"Embedding model failed during encoding: {exc}"
+            ) from exc
 
     return embed
 

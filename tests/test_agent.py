@@ -287,6 +287,27 @@ class PdfRagApiTests(unittest.TestCase):
         self.assertIn("error", data)
         self.assertFalse(data.get("match_found", True))
         self.assertEqual(resp.content_type, "application/json")
+        # The exception type should be included for debugging.
+        self.assertEqual(data.get("exception_type"), "ValueError")
+
+    def test_warmup_returns_500_when_import_fails(self):
+        """POST /api/warmup returns 500 when sentence-transformers is not importable."""
+        from unittest import mock
+        with mock.patch("app.ensure_embedding_model_loaded") as mock_warmup:
+            mock_warmup.return_value = {
+                "loaded": False,
+                "error": "The sentence-transformers library is not installed. "
+                "Check requirements.txt and redeploy.",
+            }
+            resp = self.client.post(
+                "/api/warmup",
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 500)
+        data = resp.get_json()
+        self.assertFalse(data["match_found"])
+        self.assertIn("sentence-transformers", data["error"])
 
     def test_warmup_then_upload_flow(self):
         """Warmup succeeds, then PDF upload succeeds."""

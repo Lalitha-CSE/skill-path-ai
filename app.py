@@ -51,14 +51,14 @@ logger = logging.getLogger("skill-path-ai")
 
 
 def _log_exception(context: str, exc: Exception) -> str:
-    """Log a sanitized traceback and return a short error id.
+    """Log a sanitized traceback and return the exception type name.
 
     Never logs API keys, PDF contents, or user-uploaded data.
+    The full traceback is logged so Render logs show the actual failure.
     """
     tb_lines = traceback.format_exception(type(exc), exc, exc.__traceback__)
-    # Keep only the last 5 lines to avoid huge logs; strip file contents.
-    short_tb = "".join(tb_lines[-5:])
-    logger.error("%s: %s\n%s", context, exc, short_tb)
+    full_tb = "".join(tb_lines)
+    logger.error("%s: %s\n%s", context, exc, full_tb)
     return exc.__class__.__name__
 
 
@@ -131,8 +131,11 @@ def ask() -> Any:
     try:
         result = knowledge_agent.answer(question)
     except Exception as exc:  # pragma: no cover - defensive
-        _log_exception("/api/ask", exc)
-        return _json_error("Unable to process your question. Please try again.", 500)
+        exc_type = _log_exception("/api/ask", exc)
+        return _json_error(
+            "Unable to process your question. Please try again.", 500,
+            exception_type=exc_type,
+        )
 
     status = 200 if result.get("error") is None else 500
     return jsonify(result), status
@@ -173,8 +176,9 @@ def upload_pdf() -> Any:
     try:
         data = file.read()
     except Exception as exc:
-        _log_exception("PDF read", exc)
-        return _json_error("Could not read the uploaded file.", 500)
+        exc_type = _log_exception("PDF read", exc)
+        return _json_error("Could not read the uploaded file.", 500,
+                           exception_type=exc_type)
 
     if not data:
         return _json_error("The uploaded file is empty.", 400)
@@ -197,8 +201,9 @@ def upload_pdf() -> Any:
             "Out of memory while reading the PDF. Try a smaller file.", 500
         )
     except Exception as exc:
-        _log_exception("PDF extraction", exc)
-        return _json_error("Could not process the PDF file.", 500)
+        exc_type = _log_exception("PDF extraction", exc)
+        return _json_error("Could not process the PDF file.", 500,
+                           exception_type=exc_type)
 
     logger.info("Extracted %d characters from PDF", len(text))
 
@@ -212,8 +217,9 @@ def upload_pdf() -> Any:
             "Out of memory while indexing the PDF. Try a smaller file.", 500
         )
     except Exception as exc:
-        _log_exception("PDF indexing", exc)
-        return _json_error("Could not index the PDF document.", 500)
+        exc_type = _log_exception("PDF indexing", exc)
+        return _json_error("Could not index the PDF document.", 500,
+                           exception_type=exc_type)
 
     logger.info("PDF indexed: %d chunks", chunk_count)
 
@@ -273,8 +279,9 @@ def ask_pdf() -> Any:
             500,
         )
     except Exception as exc:
-        _log_exception("PDF Q&A", exc)
-        return _json_error("Could not generate an answer from the PDF.", 500)
+        exc_type = _log_exception("PDF Q&A", exc)
+        return _json_error("Could not generate an answer from the PDF.", 500,
+                           exception_type=exc_type)
 
     status = 200 if result.get("error") is None else 500
     return jsonify(
@@ -329,11 +336,16 @@ def out_of_memory(error: Any) -> Any:
 
 @app.errorhandler(Exception)
 def unhandled_exception(error: Any) -> Any:
-    """Catch-all handler: every unexpected error returns JSON, never HTML."""
-    _log_exception("Unhandled exception", error)
+    """Catch-all handler: every unexpected error returns JSON, never HTML.
+
+    Includes the exception type name so Render logs and the client can
+    identify what failed without exposing sensitive details.
+    """
+    exc_type = _log_exception("Unhandled exception", error)
     return _json_error(
         "An unexpected error occurred. Please try again or contact support.",
         500,
+        exception_type=exc_type,
     )
 
 
