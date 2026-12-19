@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: skill-path-ai
+    runtime: python
+    plan: free
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: gpt-4o-mini
+    # Install CPU-only PyTorch to avoid the large CUDA wheel on Linux Render.
+    # sentence-transformers then reuses the already-installed torch.
+    buildCommand: pip install torch==2.16.0+cpu --index-url https://download.pytorch.org/whl/cpu && pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --bind 0.0.0.0:$PORT --timeout 180

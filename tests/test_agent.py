@@ -1,16 +1,183 @@
 """Unit tests for the Skill Path AI knowledge agent and Flask routes."""
 
+import io
 import json
 import os
 import sys
 import unittest
+from unittest import mock
+
+import numpy as np
 
 # Ensure the project root is importable when tests run from the tests folder.
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
+import app as app_module  # noqa: E402
 from app import app, knowledge_agent  # noqa: E402
 from utils.knowledge_agent import KnowledgeAgent, KnowledgeAgentError  # noqa: E402
+from utils.pdf_utils import chunk_text, extract_text_from_pdf, is_pdf_file  # noqa: E402
+from utils.rag import RagIndex  # noqa: E402
+
+
+def _make_pdf(text: str) -> bytes:
+    """Build a minimal one-page PDF containing the given text."""
+    safe = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    content = f"BT /F1 12 Tf 72 720 Td ({safe}) Tj ET"
+    objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        "/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        f"<< /Length {len(content)} >>\nstream\n{content}\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf += f"{i} 0 obj\n{obj}\nendobj\n".encode()
+    xref_pos = len(pdf)
+    n = len(objects) + 1
+    pdf += f"xref\n0 {n}\n".encode()
+    pdf += b"0000000000 65535 f \n"
+    for off in offsets:
+        pdf += f"{off:010d} 00000 n \n".encode()
+    pdf += (
+        f"trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+    ).encode()
+    return bytes(pdf)
+
+
+def _fake_embedder(texts):
+    """Deterministic word-hash embeddings (offline stand-in for sentence-transformers)."""
+    dim = 64
+    vecs = []
+    for t in texts:
+        v = np.zeros(dim)
+        for word in (t or "").lower().split():
+            h = int(__import__("hashlib").md5(word.encode()).hexdigest(), 16) % dim
+            v[h] += 1.0
+        norm = np.linalg.norm(v)
+        if norm > 0:
+            v = v / norm
+        vecs.append(v)
+    return np.array(vecs)
+
+
+def _fake_llm(prompt):
+    """Canned LLM response that echoes that it used the document context."""
+    return "Fake answer generated from the uploaded document context."
+
+
+class PdfUtilsTests(unittest.TestCase):
+    """Tests for PDF extraction and chunking."""
+
+    def test_is_pdf_file_accepts_pdf(self):
+        self.assertTrue(is_pdf_file("doc.pdf", "application/pdf", _make_pdf("hello")))
+
+    def test_is_pdf_file_rejects_non_pdf(self):
+        self.assertFalse(is_pdf_file("doc.txt", "text/plain", b"hello"))
+        self.assertFalse(is_pdf_file("doc.pdf", "application/pdf", b"not a pdf"))
+
+    def test_chunk_text_empty(self):
+        self.assertEqual(chunk_text(""), [])
+
+    def test_chunk_text_splits_long_text(self):
+        text = " ".join(f"Sentence number {i} about machine learning." for i in range(1, 50))
+        chunks = chunk_text(text, chunk_size=200, overlap=40)
+        self.assertGreater(len(chunks), 1)
+        for c in chunks:
+            self.assertTrue(c.strip())
+        # Chunks should not be absurdly large beyond chunk_size + one sentence.
+        self.assertLessEqual(max(len(c) for c in chunks), 200 + 200)
+
+    def test_extract_text_from_pdf(self):
+        pdf_bytes = _make_pdf("Hello RAG world this is a test document.")
+        text = extract_text_from_pdf(pdf_bytes)
+        self.assertIn("Hello RAG world", text)
+
+    def test_extract_text_from_pdf_empty_raises(self):
+        # A PDF with no text content should raise.
+        empty_pdf = _make_pdf("   ")
+        with self.assertRaises(Exception):
+            extract_text_from_pdf(empty_pdf)
+
+
+class PdfRagApiTests(unittest.TestCase):
+    """Tests for PDF upload and RAG question answering (offline stubs)."""
+
+    def setUp(self):
+        app.testing = True
+        self.client = app.test_client()
+        # Replace the RAG index with stubbed embedder/LLM so tests are fast and offline.
+        app_module.rag_index = RagIndex(embedder=_fake_embedder, llm=_fake_llm)
+        self._env = mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"})
+        self._env.start()
+        self.addCleanup(self._env.stop)
+
+    def _upload(self, pdf_bytes: bytes, filename: str = "doc.pdf"):
+        return self.client.post(
+            "/api/upload-pdf",
+            data={"pdf": (io.BytesIO(pdf_bytes), filename)},
+            content_type="multipart/form-data",
+        )
+
+    def test_upload_pdf_success(self):
+        resp = self._upload(_make_pdf("Machine learning models learn patterns from data."))
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertGreater(data["chunks"], 0)
+        self.assertEqual(data["document"], "doc.pdf")
+        self.assertTrue(data["llm_configured"])
+
+    def test_upload_pdf_rejects_non_pdf(self):
+        resp = self.client.post(
+            "/api/upload-pdf",
+            data={"pdf": (io.BytesIO(b"not a pdf"), "doc.txt")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_upload_pdf_rejects_empty(self):
+        resp = self._upload(b"", "empty.pdf")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_ask_pdf_without_upload_returns_409(self):
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "hello"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+
+    def test_ask_pdf_with_document_returns_answer(self):
+        self._upload(_make_pdf("Machine learning models learn patterns from data for predictions."))
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "machine learning"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertGreater(len(data["answer"]), 0)
+        self.assertEqual(data["note"]["topic"], "doc.pdf")
+        self.assertIsInstance(data["sources"], list)
+        self.assertGreater(len(data["sources"]), 0)
+
+    def test_ask_pdf_unrelated_returns_not_found(self):
+        self._upload(_make_pdf("Machine learning models learn patterns from data."))
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "xyz qqq zzz"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertFalse(data["match_found"])
+        self.assertIn("not found", (data["answer"] or "").lower())
 
 
 class KnowledgeAgentTests(unittest.TestCase):

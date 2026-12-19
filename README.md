@@ -22,25 +22,29 @@ GitHub, and career roadmaps. The agent searches its local JSON knowledge base,
 identifies the most relevant note using TF-IDF and cosine similarity, shows the
 source note, and provides an answer based on that source.
 
-This is a working full-stack application — not a static demo. Everything runs
-locally without an API key or internet connection after dependencies are
-installed.
+This is a working full-stack application — not a static demo. The built-in
+knowledge-base mode runs locally without an API key or internet connection
+after dependencies are installed. PDF/RAG mode additionally requires an
+`OPENAI_API_KEY` and internet access for the LLM (embeddings are local).
 
 ## Folder structure
 
 ```
 skill-path-ai/
-├── app.py                    # Flask application
+├── app.py                    # Flask application (knowledge base + PDF/RAG routes)
 ├── requirements.txt          # Python dependencies
 ├── README.md                 # This file
+├── render.yaml               # Render deployment blueprint
 ├── .gitignore                # Git ignore rules
 ├── data/
-│   └── knowledge.json        # Starter knowledge base (20+ notes)
+│   └── knowledge.json        # Starter knowledge base (25 notes)
 ├── utils/
 │   ├── __init__.py
-│   └── knowledge_agent.py    # TF-IDF + cosine similarity retrieval agent
+│   ├── knowledge_agent.py    # TF-IDF + cosine similarity retrieval agent
+│   ├── pdf_utils.py          # PDF text extraction + chunking
+│   └── rag.py                # Embeddings + retrieval + LLM answering (RAG)
 ├── templates/
-│   ├── index.html            # Home page with Q&A interface
+│   ├── index.html            # Home page with Q&A + PDF upload
 │   └── about.html            # About page
 ├── static/
 │   ├── css/
@@ -110,6 +114,38 @@ http://127.0.0.1:5000
 
 The About page is at `http://127.0.0.1:5000/about`.
 
+### Running on a production-style WSGI server
+
+- **Windows (local):** `python app.py` runs Flask's dev server, or use Waitress (cross-platform):
+  ```powershell
+  waitress-serve --listen=127.0.0.1:5000 app:app
+  ```
+- **Linux / Render:** the app is served with **Gunicorn** (1 worker) via `render.yaml`. Gunicorn does not run on Windows because it uses Unix-only modules.
+
+## Deploying on Render
+
+Render deploys directly from this repository (see `render.yaml`):
+
+1. Push your code to GitHub.
+2. In the Render dashboard, create a **Web Service** connected to the repo, or apply the blueprint:
+   ```bash
+   # optional, if you have the Render CLI
+   render deploy
+   ```
+3. Add `OPENAI_API_KEY` as an **environment variable** (mark it as a secret) in the Render dashboard — this is required only for PDF-based RAG answers.
+4. The build installs CPU-only PyTorch to keep the image small; PyTorch is loaded lazily (only when a PDF is uploaded), so the built-in knowledge base works without it.
+
+### Memory / plan note
+
+`sentence-transformers` loads PyTorch, which needs roughly 300–500 MB RAM when a PDF is indexed. Render's **free tier (512 MB)** is tight for this and may run out of memory. If indexing/uploading fails with memory errors, upgrade to a paid instance (e.g. Render Starter, ~2 GB RAM) or keep using the built-in knowledge base mode, which is lightweight and needs no PyTorch.
+
+## LLM API key (required only for PDF/RAG mode)
+
+PDF/RAG answers use an LLM via the OpenAI API. Set `OPENAI_API_KEY` in your environment (PowerShell: `$env:OPENAI_API_KEY='sk-...'`) before running locally, or as a secret environment variable on Render. The default model is `gpt-4o-mini` (override with `LLM_MODEL`).
+
+The built-in knowledge base (TF-IDF mode) does **not** require any API key and works offline. Only PDF/RAG mode needs `OPENAI_API_KEY`.
+
+
 ## Run the tests
 
 With the virtual environment activated:
@@ -117,6 +153,51 @@ With the virtual environment activated:
 ```powershell
 python -m unittest discover -s tests -v
 ```
+
+## PDF upload and RAG question answering
+
+The app can also answer questions about an uploaded PDF using
+Retrieval-Augmented Generation (RAG):
+
+1. **Extract** text from the PDF (`pypdf`).
+2. **Chunk** the text into overlapping segments.
+3. **Embed** each chunk with a lightweight local model
+   (`sentence-transformers/all-MiniLM-L6-v2`).
+4. **Retrieve** the top-k most similar chunks for your question using cosine
+   similarity.
+5. **Generate** an answer with an LLM using only the retrieved chunks as context.
+
+Upload a PDF, choose the **Uploaded PDF** source, and ask a question. If the
+answer is not in the document, the app says so.
+
+### LLM API key (required only for PDF/RAG mode)
+
+PDF/RAG answers use an LLM via the OpenAI API. Set the environment variable
+`OPENAI_API_KEY` to your OpenAI API key. The default model is `gpt-4o-mini`
+(override with `LLM_MODEL`).
+
+- **Local:** set it in your shell/terminal before running `python app.py` (PowerShell: `$env:OPENAI_API_KEY='sk-...'`).
+- **Render:** add `OPENAI_API_KEY` in the Render dashboard as an environment variable (mark it as a secret). Do not commit it to the repository.
+
+The built-in knowledge base (TF-IDF mode) does **not** require any API key and
+works offline. Only PDF/RAG mode needs `OPENAI_API_KEY`.
+
+Note: `sentence-transformers` pulls in PyTorch, which is large. For Render
+deployment, ensure the instance has enough memory/disk (a paid instance is
+recommended), or install CPU-only PyTorch if needed.
+
+### How it works under the hood
+
+- `utils/pdf_utils.py` extracts text and splits it into sentence-aware chunks
+  (default 800 chars with 100-char overlap).
+- `utils/rag.py` stores chunks + embeddings in memory and retrieves the most
+  similar chunks per question, then calls the LLM with that context. It
+  instructs the model to answer only from the context, or say the answer was
+  not found.
+- The RAG index is in-memory per process and holds one active uploaded PDF at
+  a time. It is cleared on server restart (fine for demos; use a persistent
+  store for multi-user/production use). Run the web app with a single worker
+  so the in-memory index is shared with requests.
 
 ## How to add or edit knowledge notes
 
@@ -132,8 +213,13 @@ Restart `python app.py` after changing the knowledge base so Flask reloads it.
 
 ## Known limitations
 
-- Answers come only from the local starter knowledge base in `data/knowledge.json`.
-- The similarity score measures textual relevance, not factual correctness.
-- Some notes are marked as drafts and carry a warning.
+- Knowledge-base answers come only from `data/knowledge.json`; PDF answers
+  come only from the uploaded document.
+- The similarity score measures textual/semantic relevance, not factual
+  correctness. Always verify answers for coursework.
+- The RAG index is in-memory per process (one active PDF at a time) and is
+  cleared on restart; it is not shared across workers or persistent.
+- PDF text extraction does not work on scanned/image-only PDFs (no text layer).
+- PDF/RAG answers require `OPENAI_API_KEY`; the knowledge base works without it.
+- Some knowledge notes are marked as drafts and carry a warning.
 - Roadmaps and career guidance are general suggestions, not personalized plans.
-- No external AI model or paid API is used.

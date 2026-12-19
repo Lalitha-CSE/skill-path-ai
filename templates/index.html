@@ -39,6 +39,26 @@
       <div class="container">
         <div class="ask-card">
           <h2>Ask a Question</h2>
+
+          <div class="source-selector" role="tablist" aria-label="Answer source">
+            <button type="button" class="source-btn active" data-source="knowledge" id="source-knowledge">
+              Knowledge Base
+            </button>
+            <button type="button" class="source-btn" data-source="pdf" id="source-pdf" disabled>
+              Uploaded PDF
+            </button>
+          </div>
+
+          <div class="pdf-uploader" id="pdf-uploader">
+            <label class="pdf-drop" for="pdf-input">
+              <span class="pdf-icon">📄</span>
+              <span class="pdf-text">Click or drop a PDF here to upload</span>
+              <span class="pdf-hint">Max 10 MB · PDF only · text-based PDFs</span>
+            </label>
+            <input type="file" id="pdf-input" accept="application/pdf,.pdf" hidden>
+            <div class="pdf-status" id="pdf-status">No PDF uploaded.</div>
+          </div>
+
           <form id="ask-form" novalidate>
             <div class="input-group">
               <input
@@ -66,7 +86,7 @@
 
           <div id="loader" class="loader" role="status" aria-live="polite">
             <span class="loader-spinner"></span>
-            <span>Finding the most relevant note...</span>
+            <span id="loader-text">Finding the most relevant note...</span>
           </div>
 
           <div id="error-message" class="error-message" role="alert"></div>
@@ -78,6 +98,7 @@
             </div>
             <h3 id="result-topic" class="result-topic"></h3>
             <div id="result-answer" class="result-answer"></div>
+            <div id="result-sources" class="result-sources hidden"></div>
             <p id="result-warning" class="result-warning"></p>
           </div>
 
@@ -115,6 +136,9 @@
               <li>HTML5, CSS3, JavaScript</li>
               <li>Python &amp; Flask</li>
               <li>scikit-learn (TF-IDF + cosine similarity)</li>
+              <li>PDF text extraction (pypdf)</li>
+              <li>Embeddings (sentence-transformers)</li>
+              <li>LLM answering (OpenAI API)</li>
               <li>JSON knowledge base</li>
               <li>Jinja2 templates</li>
             </ul>

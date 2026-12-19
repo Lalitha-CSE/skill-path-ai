@@ -1,4 +1,4 @@
-/* Skill Path AI — Frontend interactivity */
+/* Skill Path AI — Frontend interactivity (knowledge base + PDF/RAG) */
 
 (function () {
   "use strict";
@@ -8,6 +8,7 @@
   const askButton = document.getElementById("ask-button");
   const charHint = document.getElementById("char-hint");
   const loader = document.getElementById("loader");
+  const loaderText = document.getElementById("loader-text");
   const errorMessage = document.getElementById("error-message");
   const resultCard = document.getElementById("result");
   const noMatchCard = document.getElementById("no-match");
@@ -17,9 +18,17 @@
   const resultTopic = document.getElementById("result-topic");
   const resultAnswer = document.getElementById("result-answer");
   const resultWarning = document.getElementById("result-warning");
+  const resultSources = document.getElementById("result-sources");
   const noMatchMessage = document.getElementById("no-match-message");
 
+  const sourceKnowledge = document.getElementById("source-knowledge");
+  const sourcePdf = document.getElementById("source-pdf");
+  const pdfInput = document.getElementById("pdf-input");
+  const pdfStatus = document.getElementById("pdf-status");
+
   const MAX_LENGTH = 1000;
+  let currentSource = "knowledge";
+  let uploadedPdf = null; // { name, chunks }
 
   // Character counter
   input.addEventListener("input", function () {
@@ -39,10 +48,11 @@
     });
   });
 
-  function showLoader(show) {
+  function showLoader(show, text) {
     loader.style.display = show ? "flex" : "none";
     askButton.disabled = show;
     askButton.textContent = show ? "Searching..." : "Ask";
+    if (text && loaderText) loaderText.textContent = text;
   }
 
   function clearError() {
@@ -60,6 +70,94 @@
     noMatchCard.classList.add("hidden");
   }
 
+  function updatePlaceholder() {
+    input.placeholder =
+      currentSource === "pdf"
+        ? "e.g. What does this document say about machine learning?"
+        : "e.g. What is overfitting in machine learning?";
+  }
+
+  function setSource(source) {
+    currentSource = source;
+    sourceKnowledge.classList.toggle("active", source === "knowledge");
+    sourcePdf.classList.toggle("active", source === "pdf");
+    if (source === "pdf" && !uploadedPdf) {
+      setError("Please upload a PDF first.");
+      return;
+    }
+    clearError();
+    updatePlaceholder();
+  }
+
+  // Source selector
+  sourceKnowledge.addEventListener("click", function () { setSource("knowledge"); });
+  sourcePdf.addEventListener("click", function () { setSource("pdf"); });
+
+  // PDF upload
+  async function uploadPdf(file) {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+      pdfStatus.textContent = "Please choose a PDF file.";
+      pdfStatus.style.color = "var(--danger)";
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      pdfStatus.textContent = "PDF is too large (maximum 10 MB).";
+      pdfStatus.style.color = "var(--danger)";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("pdf", file);
+
+    showLoader(true, "Uploading and processing PDF...");
+    try {
+      const response = await fetch("/api/upload-pdf", {
+        method: "POST",
+        body: formData,
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Upload failed.");
+      }
+      uploadedPdf = { name: data.document, chunks: data.chunks };
+      pdfStatus.textContent = "Uploaded: " + data.document + " (" + data.chunks + " chunks)";
+      pdfStatus.style.color = "var(--success)";
+      sourcePdf.disabled = false;
+      setSource("pdf");
+    } catch (err) {
+      uploadedPdf = null;
+      pdfStatus.textContent = "Upload failed: " + err.message;
+      pdfStatus.style.color = "var(--danger)";
+      setError(err.message);
+    } finally {
+      showLoader(false, "Finding the most relevant note...");
+    }
+  }
+
+  pdfInput.addEventListener("change", function (event) {
+    const file = event.target.files && event.target.files[0];
+    if (file) uploadPdf(file);
+  });
+
+  // Drag-and-drop on the drop area
+  const dropZone = document.querySelector(".pdf-drop");
+  if (dropZone) {
+    dropZone.addEventListener("dragover", function (event) {
+      event.preventDefault();
+      dropZone.classList.add("dragover");
+    });
+    dropZone.addEventListener("dragleave", function () {
+      dropZone.classList.remove("dragover");
+    });
+    dropZone.addEventListener("drop", function (event) {
+      event.preventDefault();
+      dropZone.classList.remove("dragover");
+      const file = event.dataTransfer.files && event.dataTransfer.files[0];
+      if (file) uploadPdf(file);
+    });
+  }
+
   function renderResult(data) {
     hideResults();
 
@@ -71,7 +169,7 @@
 
     if (!data.match_found) {
       noMatchMessage.textContent =
-        data.answer || "No relevant note was found for your question.";
+        data.answer || "No relevant information was found for your question.";
       noMatchCard.classList.remove("hidden");
       showLoader(false);
       return;
@@ -82,6 +180,19 @@
     sourcePill.textContent = "Source: " + (note.topic || "—");
     resultTopic.textContent = note.topic || "Unknown topic";
     resultAnswer.textContent = data.answer || "";
+
+    // Show PDF chunk sources when present (numeric data only, safe text).
+    if (data.sources && data.sources.length) {
+      const parts = data.sources.map(function (s) {
+        const pct = Math.round((s.similarity || 0) * 100);
+        return "Chunk " + s.chunk_index + " (relevance " + pct + "%)";
+      });
+      resultSources.textContent = "Sources: " + parts.join(", ");
+      resultSources.classList.remove("hidden");
+    } else {
+      resultSources.textContent = "";
+      resultSources.classList.add("hidden");
+    }
 
     const warning = data.warning || "";
     if (warning) {
@@ -114,12 +225,17 @@
 
     clearError();
     hideResults();
-    showLoader(true);
+    showLoader(
+      true,
+      currentSource === "pdf" ? "Searching the uploaded document..." : "Finding the most relevant note..."
+    );
 
-    console.log("[Skill Path AI] Submitting question:", question);
+    const endpoint = currentSource === "pdf" ? "/api/ask-pdf" : "/api/ask";
+
+    console.log("[Skill Path AI] Submitting question:", question, "via", endpoint);
 
     try {
-      const response = await fetch("/api/ask", {
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question: question }),

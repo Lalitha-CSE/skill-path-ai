@@ -395,6 +395,99 @@ a:hover {
   border-top: 1px solid var(--card-border);
 }
 
+/* Source selector */
+.source-selector {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.source-btn {
+  flex: 1;
+  padding: 12px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--card-border);
+  background: var(--navy-soft);
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.source-btn:hover:not(:disabled) {
+  border-color: var(--blue);
+  color: var(--text);
+}
+
+.source-btn.active {
+  background: linear-gradient(135deg, var(--blue), var(--purple));
+  color: #fff;
+  border-color: transparent;
+}
+
+.source-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* PDF uploader */
+.pdf-uploader {
+  margin-bottom: 18px;
+}
+
+.pdf-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 22px 18px;
+  border: 2px dashed var(--card-border);
+  border-radius: 12px;
+  background: var(--navy-soft);
+  text-align: center;
+  cursor: pointer;
+  transition: all var(--transition);
+}
+
+.pdf-drop:hover,
+.pdf-drop.dragover {
+  border-color: var(--blue);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.pdf-icon {
+  font-size: 1.8rem;
+}
+
+.pdf-text {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pdf-hint {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.pdf-status {
+  margin-top: 10px;
+  font-size: 0.9rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* PDF sources list */
+.result-sources {
+  margin: 12px 0 0;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--navy-soft);
+  border: 1px solid var(--card-border);
+}
+
 /* Learning paths */
 .paths-section {
   padding: 40px 0 70px;
