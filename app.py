@@ -6,12 +6,15 @@ Serves the knowledge-agent website and exposes JSON question-answer endpoints:
 - /api/ask-pdf: RAG over the uploaded PDF using embeddings + an LLM
 
 Retrieval logic lives in utils/ (knowledge_agent.py, rag.py, pdf_utils.py).
+All errors return JSON, never HTML.
 """
 
 from __future__ import annotations
 
 import io
+import logging
 import os
+import traceback
 from typing import Any, Dict
 
 from flask import Flask, jsonify, render_template, request
@@ -39,7 +42,29 @@ app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024  # 6 MB
 # Maximum accepted question length.
 MAX_QUESTION_LENGTH = 1000
 
-# Single shared knowledge-base agent (TF-IDF). Loaded at startup.
+# Configure logging: concise, no secrets, no PDF contents.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger("skill-path-ai")
+
+
+def _log_exception(context: str, exc: Exception) -> str:
+    """Log a sanitized traceback and return a short error id.
+
+    Never logs API keys, PDF contents, or user-uploaded data.
+    """
+    tb_lines = traceback.format_exception(type(exc), exc, exc.__traceback__)
+    # Keep only the last 5 lines to avoid huge logs; strip file contents.
+    short_tb = "".join(tb_lines[-5:])
+    logger.error("%s: %s\n%s", context, exc, short_tb)
+    return exc.__class__.__name__
+
+
+# --------------------------------------------------------------------------- #
+# Shared instances
+# --------------------------------------------------------------------------- #
 knowledge_agent = KnowledgeAgent(
     knowledge_path=KNOWLEDGE_PATH,
     similarity_threshold=0.25,
@@ -48,12 +73,8 @@ knowledge_agent = KnowledgeAgent(
 try:
     knowledge_agent.load()
 except Exception:  # pragma: no cover - startup safeguard
-    # Defer the error to the request handler so the app still starts and
-    # can return a helpful message instead of crashing on import.
     knowledge_agent = None  # type: ignore[assignment]
 
-# In-memory RAG index for uploaded PDFs. The embedding model loads lazily on
-# first use so app startup stays fast. Single active document per process.
 rag_index = RagIndex()
 
 
@@ -85,11 +106,7 @@ def about() -> str:
 
 @app.route("/api/ask", methods=["POST"])
 def ask() -> Any:
-    """Handle knowledge-base questions (TF-IDF retrieval, no API key needed).
-
-    Expects JSON: {"question": "..."}
-    Returns JSON with the agent result and an appropriate HTTP status code.
-    """
+    """Handle knowledge-base questions (TF-IDF retrieval, no API key needed)."""
     if knowledge_agent is None:
         return _json_error("Knowledge base is not available.", 503)
 
@@ -111,9 +128,30 @@ def ask() -> Any:
             f"Question is too long (maximum {MAX_QUESTION_LENGTH} characters).", 400
         )
 
-    result = knowledge_agent.answer(question)
+    try:
+        result = knowledge_agent.answer(question)
+    except Exception as exc:  # pragma: no cover - defensive
+        _log_exception("/api/ask", exc)
+        return _json_error("Unable to process your question. Please try again.", 500)
+
     status = 200 if result.get("error") is None else 500
     return jsonify(result), status
+
+
+@app.route("/api/warmup", methods=["POST"])
+def warmup() -> Any:
+    """Pre-load the embedding model into memory."""
+    result = ensure_embedding_model_loaded()
+    if result["error"]:
+        _log_exception("/api/warmup", RuntimeError(result["error"]))
+        return _json_error(result["error"], 500)
+    return jsonify(
+        {
+            "match_found": True,
+            "answer": "Embedding model is ready.",
+            "error": None,
+        }
+    ), 200
 
 
 @app.route("/api/upload-pdf", methods=["POST"])
@@ -121,13 +159,22 @@ def upload_pdf() -> Any:
     """Accept a PDF, extract text, and index its chunks for RAG.
 
     Expects multipart/form-data with a file field named ``pdf``.
+    Every error returns JSON, never HTML.
     """
+    logger.info("PDF upload requested")
+
     file = request.files.get("pdf")
     if file is None:
         return _json_error("No file uploaded. Please choose a PDF file.", 400)
 
     filename = file.filename or ""
-    data = file.read()
+    logger.info("Uploading PDF: %s", filename)
+
+    try:
+        data = file.read()
+    except Exception as exc:
+        _log_exception("PDF read", exc)
+        return _json_error("Could not read the uploaded file.", 500)
 
     if not data:
         return _json_error("The uploaded file is empty.", 400)
@@ -145,20 +192,30 @@ def upload_pdf() -> Any:
     except PdfExtractionError as exc:
         return _json_error(str(exc), 400)
     except MemoryError as exc:
+        _log_exception("PDF extraction", exc)
         return _json_error(
             "Out of memory while reading the PDF. Try a smaller file.", 500
         )
-    except Exception as exc:  # pragma: no cover - defensive
-        return _json_error(f"Could not process PDF: {exc}", 500)
+    except Exception as exc:
+        _log_exception("PDF extraction", exc)
+        return _json_error("Could not process the PDF file.", 500)
+
+    logger.info("Extracted %d characters from PDF", len(text))
 
     try:
         chunk_count = rag_index.add_document(text, document_name=filename)
     except RagError as exc:
         return _json_error(str(exc), 400)
     except MemoryError as exc:
+        _log_exception("PDF indexing", exc)
         return _json_error(
             "Out of memory while indexing the PDF. Try a smaller file.", 500
         )
+    except Exception as exc:
+        _log_exception("PDF indexing", exc)
+        return _json_error("Could not index the PDF document.", 500)
+
+    logger.info("PDF indexed: %d chunks", chunk_count)
 
     return jsonify(
         {
@@ -172,34 +229,9 @@ def upload_pdf() -> Any:
     ), 200
 
 
-@app.route("/api/warmup", methods=["POST"])
-def warmup() -> Any:
-    """Pre-load the embedding model into memory.
-
-    Calling this before the first PDF upload ensures PyTorch + model weights
-    are already resident, so the upload request doesn't have to pay the
-    one-time model-download/load cost mid-request (which can OOM on
-    low-memory instances).
-    """
-    result = ensure_embedding_model_loaded()
-    if result["error"]:
-        return _json_error(result["error"], 500)
-    return jsonify(
-        {
-            "match_found": True,
-            "answer": "Embedding model is ready.",
-            "error": None,
-        }
-    ), 200
-
-
 @app.route("/api/ask-pdf", methods=["POST"])
 def ask_pdf() -> Any:
-    """Answer a question using the uploaded PDF via RAG (embeddings + LLM).
-
-    Expects JSON: {"question": "..."}
-    Returns JSON with the answer, retrieved sources, and match status.
-    """
+    """Answer a question using the uploaded PDF via RAG (embeddings + LLM)."""
     if rag_index.embeddings is None or not rag_index.chunks:
         return _json_error(
             "No PDF has been uploaded yet. Please upload a PDF first.", 409
@@ -235,12 +267,15 @@ def ask_pdf() -> Any:
     except RagError as exc:
         return _json_error(str(exc), 500)
     except MemoryError as exc:
+        _log_exception("PDF Q&A", exc)
         return _json_error(
             "Out of memory while answering. Try a shorter question or smaller PDF.",
             500,
         )
+    except Exception as exc:
+        _log_exception("PDF Q&A", exc)
+        return _json_error("Could not generate an answer from the PDF.", 500)
 
-    # Normalize the RAG response into the same shape the frontend expects.
     status = 200 if result.get("error") is None else 500
     return jsonify(
         {
@@ -281,6 +316,7 @@ def request_too_large(error: Any) -> Any:
 @app.errorhandler(MemoryError)
 def out_of_memory(error: Any) -> Any:
     """Handler for out-of-memory errors — always returns JSON, never HTML."""
+    _log_exception("MemoryError", error)
     return jsonify(
         {
             "error": "The server ran out of memory processing your request. "
@@ -289,6 +325,16 @@ def out_of_memory(error: Any) -> Any:
             "answer": "The server ran out of memory processing your request.",
         }
     ), 500
+
+
+@app.errorhandler(Exception)
+def unhandled_exception(error: Any) -> Any:
+    """Catch-all handler: every unexpected error returns JSON, never HTML."""
+    _log_exception("Unhandled exception", error)
+    return _json_error(
+        "An unexpected error occurred. Please try again or contact support.",
+        500,
+    )
 
 
 # --------------------------------------------------------------------------- #

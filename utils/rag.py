@@ -179,7 +179,11 @@ class RagIndex:
                 f"Please upload a shorter document (max {max_chars} characters)."
             )
 
-        chunks = chunk_text(text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP)
+        try:
+            chunks = chunk_text(text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP)
+        except Exception as exc:
+            raise RagError(f"Failed to chunk the document: {exc}") from exc
+
         if not chunks:
             raise RagError("The PDF contains no text to index.")
 

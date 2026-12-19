@@ -269,6 +269,53 @@ class PdfRagApiTests(unittest.TestCase):
         self.assertFalse(data["match_found"])
         self.assertIn("Out of memory", data["error"])
 
+    def test_upload_pdf_unhandled_exception_returns_json(self):
+        """An unexpected exception during upload returns JSON 500, not HTML."""
+        from unittest import mock
+        with mock.patch("app.rag_index") as mock_rag:
+            mock_rag.embeddings = None
+            mock_rag.chunks = []
+            mock_rag.add_document.side_effect = ValueError("unexpected chunking error")
+            resp = self.client.post(
+                "/api/upload-pdf",
+                data={"pdf": (io.BytesIO(_make_pdf("hello world")), "test.pdf")},
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(resp.status_code, 500)
+        data = resp.get_json()
+        self.assertIsInstance(data, dict)
+        self.assertIn("error", data)
+        self.assertFalse(data.get("match_found", True))
+        self.assertEqual(resp.content_type, "application/json")
+
+    def test_warmup_then_upload_flow(self):
+        """Warmup succeeds, then PDF upload succeeds."""
+        from unittest import mock
+        # Warmup: model loads fine
+        with mock.patch("app.ensure_embedding_model_loaded") as mock_warmup:
+            mock_warmup.return_value = {"loaded": True, "error": None}
+            r = self.client.post(
+                "/api/warmup", data=json.dumps({}), content_type="application/json"
+            )
+        self.assertEqual(r.status_code, 200)
+
+        # Upload: document indexes fine
+        with mock.patch("app.rag_index") as mock_rag:
+            mock_rag.embeddings = []
+            mock_rag.chunks = []
+            mock_rag.add_document.return_value = 3
+            resp = self.client.post(
+                "/api/upload-pdf",
+                data={"pdf": (io.BytesIO(_make_pdf("hello world")), "test.pdf")},
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertEqual(data["chunks"], 3)
+        self.assertEqual(data["document"], "test.pdf")
+        self.assertIsNone(data["error"])
+
 
 class KnowledgeAgentTests(unittest.TestCase):
     """Tests for the knowledge retrieval agent."""
