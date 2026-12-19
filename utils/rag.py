@@ -55,6 +55,27 @@ def _get_embedding_model():
     return _embedding_model_instance
 
 
+def ensure_embedding_model_loaded() -> Dict[str, Any]:
+    """Ensure the embedding model is loaded into memory.
+
+    Returns a dict with ``loaded`` (bool) and ``error`` (str | None).
+    Calling this before the first PDF upload pre-loads PyTorch + model
+    weights so the upload request doesn't have to pay the one-time
+    model-download/load cost mid-request.
+    """
+    try:
+        _get_embedding_model()
+        return {"loaded": True, "error": None}
+    except MemoryError as exc:
+        return {
+            "loaded": False,
+            "error": "Out of memory while loading the embedding model. "
+            "Try a paid Render instance (2 GB+ RAM).",
+        }
+    except Exception as exc:
+        return {"loaded": False, "error": str(exc)}
+
+
 def _default_embedder() -> Callable[[Sequence[str]], np.ndarray]:
     """Return a function that embeds texts using the cached model.
 

@@ -85,6 +85,11 @@
       setError("Please upload a PDF first.");
       return;
     }
+    if (source === "pdf" && uploadedPdf) {
+      clearError();
+      updatePlaceholder();
+      return;
+    }
     clearError();
     updatePlaceholder();
   }
@@ -94,6 +99,40 @@
   sourcePdf.addEventListener("click", function () { setSource("pdf"); });
 
   // PDF upload
+  async function warmupModel() {
+    showLoader(true, "Preparing embedding model (one-time setup)...");
+    try {
+      const response = await fetch("/api/warmup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.error || "Warmup failed.");
+      }
+      return true;
+    } catch (err) {
+      const msg = isNetworkError(err)
+        ? "Unable to reach the server. Make sure Flask is running."
+        : err.message || "Warmup failed.";
+      setError(msg);
+      return false;
+    } finally {
+      showLoader(false, "Finding the most relevant note...");
+    }
+  }
+
+  function isNetworkError(err) {
+    if (!err) return false;
+    const message = String(err.message || err);
+    return (
+      message.includes("Failed to fetch") ||
+      message.includes("NetworkError") ||
+      err instanceof TypeError
+    );
+  }
+
   async function uploadPdf(file) {
     if (!file) return;
     if (!file.name.toLowerCase().endsWith(".pdf")) {
@@ -101,8 +140,8 @@
       pdfStatus.style.color = "var(--danger)";
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      pdfStatus.textContent = "PDF is too large (maximum 10 MB).";
+    if (file.size > 5 * 1024 * 1024) {
+      pdfStatus.textContent = "PDF is too large (maximum 5 MB).";
       pdfStatus.style.color = "var(--danger)";
       return;
     }
@@ -110,13 +149,26 @@
     const formData = new FormData();
     formData.append("pdf", file);
 
+    // Pre-load the embedding model so the upload request doesn't have to
+    // pay the one-time model-download/load cost mid-request.
+    await warmupModel();
+
     showLoader(true, "Uploading and processing PDF...");
     try {
       const response = await fetch("/api/upload-pdf", {
         method: "POST",
         body: formData,
       });
-      const data = await response.json();
+
+      let data;
+      try {
+        data = await response.json();
+      } catch (parseErr) {
+        throw new Error(
+          "Server returned an invalid response. It may have run out of memory."
+        );
+      }
+
       if (!response.ok) {
         throw new Error(data.error || "Upload failed.");
       }
@@ -127,9 +179,12 @@
       setSource("pdf");
     } catch (err) {
       uploadedPdf = null;
-      pdfStatus.textContent = "Upload failed: " + err.message;
+      const msg = isNetworkError(err)
+        ? "Network error while uploading. The server may have run out of memory while loading the embedding model. Try clicking 'Uploaded PDF' to initialize, then upload again."
+        : err.message || "Upload failed.";
+      pdfStatus.textContent = "Upload failed.";
       pdfStatus.style.color = "var(--danger)";
-      setError(err.message);
+      setError(msg);
     } finally {
       showLoader(false, "Finding the most relevant note...");
     }

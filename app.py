@@ -23,7 +23,7 @@ from utils.pdf_utils import (
     extract_text_from_pdf,
     is_pdf_file,
 )
-from utils.rag import RagError, RagIndex
+from utils.rag import RagError, RagIndex, ensure_embedding_model_loaded
 
 # --------------------------------------------------------------------------- #
 # Application setup
@@ -167,6 +167,27 @@ def upload_pdf() -> Any:
             "document": filename,
             "chunks": chunk_count,
             "llm_configured": _llm_configured(),
+            "error": None,
+        }
+    ), 200
+
+
+@app.route("/api/warmup", methods=["POST"])
+def warmup() -> Any:
+    """Pre-load the embedding model into memory.
+
+    Calling this before the first PDF upload ensures PyTorch + model weights
+    are already resident, so the upload request doesn't have to pay the
+    one-time model-download/load cost mid-request (which can OOM on
+    low-memory instances).
+    """
+    result = ensure_embedding_model_loaded()
+    if result["error"]:
+        return _json_error(result["error"], 500)
+    return jsonify(
+        {
+            "match_found": True,
+            "answer": "Embedding model is ready.",
             "error": None,
         }
     ), 200

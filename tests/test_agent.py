@@ -236,6 +236,39 @@ class PdfRagApiTests(unittest.TestCase):
         # Confirm it is JSON (content-type application/json) not HTML.
         self.assertEqual(resp.content_type, "application/json")
 
+    def test_warmup_returns_200_when_model_loads(self):
+        """POST /api/warmup returns 200 when the embedding model loads."""
+        from unittest import mock
+        with mock.patch("app.ensure_embedding_model_loaded") as mock_warmup:
+            mock_warmup.return_value = {"loaded": True, "error": None}
+            resp = self.client.post(
+                "/api/warmup",
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertIsNone(data["error"])
+
+    def test_warmup_returns_500_when_model_fails(self):
+        """POST /api/warmup returns 500 when the model fails to load."""
+        from unittest import mock
+        with mock.patch("app.ensure_embedding_model_loaded") as mock_warmup:
+            mock_warmup.return_value = {
+                "loaded": False,
+                "error": "Out of memory while loading the embedding model.",
+            }
+            resp = self.client.post(
+                "/api/warmup",
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 500)
+        data = resp.get_json()
+        self.assertFalse(data["match_found"])
+        self.assertIn("Out of memory", data["error"])
+
 
 class KnowledgeAgentTests(unittest.TestCase):
     """Tests for the knowledge retrieval agent."""
