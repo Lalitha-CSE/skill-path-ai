@@ -16,7 +16,13 @@ sys.path.insert(0, PROJECT_ROOT)
 import app as app_module  # noqa: E402
 from app import app, knowledge_agent  # noqa: E402
 from utils.knowledge_agent import KnowledgeAgent, KnowledgeAgentError  # noqa: E402
-from utils.pdf_utils import chunk_text, extract_text_from_pdf, is_pdf_file  # noqa: E402
+from utils.pdf_utils import (
+    chunk_text,
+    extract_text_from_pdf,
+    is_pdf_file,
+    MAX_PDF_SIZE,
+    PdfExtractionError,
+)  # noqa: E402
 from utils.rag import RagIndex  # noqa: E402
 
 
@@ -178,6 +184,57 @@ class PdfRagApiTests(unittest.TestCase):
         data = resp.get_json()
         self.assertFalse(data["match_found"])
         self.assertIn("not found", (data["answer"] or "").lower())
+
+    def test_upload_pdf_rejects_oversized(self):
+        """PDF larger than MAX_PDF_SIZE is rejected with JSON 413."""
+        big = b"%PDF-1.4\n" + b"\x00" * (MAX_PDF_SIZE + 1)
+        resp = self.client.post(
+            "/api/upload-pdf",
+            data={"pdf": (io.BytesIO(big), "big.pdf")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(resp.status_code, 413)
+        data = resp.get_json()
+        self.assertIsInstance(data, dict)
+        self.assertIn("error", data)
+        self.assertFalse(data.get("match_found", True))
+
+    def test_upload_pdf_rejects_too_many_pages(self):
+        """PDF with more than MAX_PDF_PAGES is rejected with JSON 400."""
+        from unittest import mock
+        with mock.patch("app.extract_text_from_pdf") as mock_extract:
+            mock_extract.side_effect = PdfExtractionError(
+                "The PDF has 100 pages but only the first 40 can be processed."
+            )
+            resp = self.client.post(
+                "/api/upload-pdf",
+                data={"pdf": (io.BytesIO(_make_pdf("x")), "many_pages.pdf")},
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(resp.status_code, 400)
+        data = resp.get_json()
+        self.assertIsInstance(data, dict)
+        self.assertIn("error", data)
+
+    def test_memory_error_returns_json_not_html(self):
+        """The MemoryError error handler returns JSON, not an HTML page."""
+        from unittest import mock
+        with mock.patch("app.rag_index") as mock_rag:
+            mock_rag.embeddings = "not-none"
+            mock_rag.chunks = ["chunk"]
+            mock_rag.answer.side_effect = MemoryError("out of memory")
+            resp = self.client.post(
+                "/api/ask-pdf",
+                data=json.dumps({"question": "machine learning"}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 500)
+        data = resp.get_json()
+        self.assertIsInstance(data, dict)
+        self.assertIn("error", data)
+        self.assertFalse(data.get("match_found", True))
+        # Confirm it is JSON (content-type application/json) not HTML.
+        self.assertEqual(resp.content_type, "application/json")
 
 
 class KnowledgeAgentTests(unittest.TestCase):

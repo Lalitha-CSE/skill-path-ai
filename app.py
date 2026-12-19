@@ -18,6 +18,7 @@ from flask import Flask, jsonify, render_template, request
 
 from utils.knowledge_agent import KnowledgeAgent
 from utils.pdf_utils import (
+    MAX_PDF_SIZE,
     PdfExtractionError,
     extract_text_from_pdf,
     is_pdf_file,
@@ -33,10 +34,7 @@ KNOWLEDGE_PATH = os.path.join(BASE_DIR, "data", "knowledge.json")
 app = Flask(__name__, template_folder="templates", static_folder="static")
 
 # Request-size limit: PDF uploads need more room than a small JSON payload.
-app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16 MB
-
-# Maximum individual PDF file size (10 MB).
-MAX_PDF_SIZE = 10 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024  # 6 MB
 
 # Maximum accepted question length.
 MAX_QUESTION_LENGTH = 1000
@@ -146,6 +144,10 @@ def upload_pdf() -> Any:
         text = extract_text_from_pdf(data)
     except PdfExtractionError as exc:
         return _json_error(str(exc), 400)
+    except MemoryError as exc:
+        return _json_error(
+            "Out of memory while reading the PDF. Try a smaller file.", 500
+        )
     except Exception as exc:  # pragma: no cover - defensive
         return _json_error(f"Could not process PDF: {exc}", 500)
 
@@ -153,6 +155,10 @@ def upload_pdf() -> Any:
         chunk_count = rag_index.add_document(text, document_name=filename)
     except RagError as exc:
         return _json_error(str(exc), 400)
+    except MemoryError as exc:
+        return _json_error(
+            "Out of memory while indexing the PDF. Try a smaller file.", 500
+        )
 
     return jsonify(
         {
@@ -207,6 +213,11 @@ def ask_pdf() -> Any:
         result = rag_index.answer(question)
     except RagError as exc:
         return _json_error(str(exc), 500)
+    except MemoryError as exc:
+        return _json_error(
+            "Out of memory while answering. Try a shorter question or smaller PDF.",
+            500,
+        )
 
     # Normalize the RAG response into the same shape the frontend expects.
     status = 200 if result.get("error") is None else 500
@@ -244,6 +255,19 @@ def not_found(error: Any) -> Any:
 def request_too_large(error: Any) -> Any:
     """Handler for oversized request payloads."""
     return jsonify({"error": "Request payload is too large."}), 413
+
+
+@app.errorhandler(MemoryError)
+def out_of_memory(error: Any) -> Any:
+    """Handler for out-of-memory errors — always returns JSON, never HTML."""
+    return jsonify(
+        {
+            "error": "The server ran out of memory processing your request. "
+            "Try a smaller file or a shorter question.",
+            "match_found": False,
+            "answer": "The server ran out of memory processing your request.",
+        }
+    ), 500
 
 
 # --------------------------------------------------------------------------- #

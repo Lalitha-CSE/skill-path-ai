@@ -8,6 +8,11 @@ can be tested independently. It provides:
 - ``generate_answer``: builds a prompt from retrieved chunks and asks an LLM to
   answer *only* from that context.
 
+The embedding model is loaded once per process (module-level singleton) and
+reused across all calls so PyTorch + model weights are not repeatedly loaded
+into memory — this prevents out-of-memory crashes on low-memory instances such
+as Render's free tier.
+
 The embedding model and the LLM client are injectable so the core retrieval
 and prompt logic can be tested without downloading models or calling an API.
 """
@@ -24,20 +29,45 @@ DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_LLM_MODEL = "gpt-4o-mini"
 DEFAULT_TOP_K = 3
 
+# Memory safeguards for low-memory Render instances.
+MAX_PDF_PAGES = 40          # maximum pages to extract from a PDF
+MAX_DOCUMENT_CHARS = 120000 # maximum document characters to index
+MAX_CHUNKS = 150            # maximum chunks to embed per document
+CHUNK_SIZE = 500            # smaller chunks reduce the embedding matrix size
+CHUNK_OVERLAP = 50          # small overlap between chunks
+
 
 class RagError(Exception):
     """Raised when the RAG pipeline cannot operate correctly."""
 
 
-def _default_embedder() -> Callable[[Sequence[str]], np.ndarray]:
-    """Return a function that embeds texts with sentence-transformers."""
+# Module-level singleton: the embedding model is loaded once per process.
+_embedding_model_instance = None
 
-    def embed(texts: Sequence[str]) -> np.ndarray:
+
+def _get_embedding_model():
+    """Return a cached SentenceTransformer instance, loading it once."""
+    global _embedding_model_instance
+    if _embedding_model_instance is None:
         from sentence_transformers import SentenceTransformer
 
-        model = SentenceTransformer(DEFAULT_EMBEDDING_MODEL)
+        _embedding_model_instance = SentenceTransformer(DEFAULT_EMBEDDING_MODEL)
+    return _embedding_model_instance
+
+
+def _default_embedder() -> Callable[[Sequence[str]], np.ndarray]:
+    """Return a function that embeds texts using the cached model.
+
+    The model itself is loaded exactly once (the first time this is called)
+    and reused thereafter, so we never reload PyTorch + weights per request.
+    """
+
+    def embed(texts: Sequence[str]) -> np.ndarray:
+        model = _get_embedding_model()
         # normalize_embeddings=True makes dot product == cosine similarity.
-        return model.encode(list(texts), normalize_embeddings=True, convert_to_numpy=True)
+        return model.encode(
+            list(texts), normalize_embeddings=True, convert_to_numpy=True
+        )
 
     return embed
 
@@ -79,6 +109,7 @@ class RagIndex:
         llm: Optional[Callable[[str], str]] = None,
         top_k: int = DEFAULT_TOP_K,
         similarity_threshold: float = 0.35,
+        max_chunks: int = MAX_CHUNKS,
     ) -> None:
         """Initialize the RAG index.
 
@@ -90,11 +121,13 @@ class RagIndex:
             top_k: Number of chunks to retrieve per question.
             similarity_threshold: Minimum cosine similarity required for a
                 chunk to be considered relevant.
+            max_chunks: Maximum number of chunks to index per document.
         """
         self._embedder = embedder or _default_embedder()
         self._llm = llm or _default_llm()
         self.top_k = top_k
         self.similarity_threshold = similarity_threshold
+        self.max_chunks = max_chunks
         self.chunks: List[str] = []
         self.embeddings: Optional[np.ndarray] = None
         self.document_name: Optional[str] = None
@@ -105,20 +138,41 @@ class RagIndex:
         self.embeddings = None
         self.document_name = None
 
-    def add_document(self, text: str, document_name: str = "") -> int:
+    def add_document(
+        self, text: str, document_name: str = "", max_chars: int = MAX_DOCUMENT_CHARS
+    ) -> int:
         """Add a document's text to the index, returning the chunk count.
 
         Raises:
-            RagError: If the text is empty or embedding fails.
+            RagError: If the text is empty, too large, or embedding fails.
+            MemoryError: If the system runs out of memory while embedding.
         """
         from utils.pdf_utils import chunk_text
 
-        chunks = chunk_text(text)
+        # Bound the document size before chunking/embedding.
+        if not text or not text.strip():
+            raise RagError("The PDF contains no text to index.")
+        if len(text) > max_chars:
+            raise RagError(
+                f"The PDF is too large to index ({len(text)} characters). "
+                f"Please upload a shorter document (max {max_chars} characters)."
+            )
+
+        chunks = chunk_text(text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP)
         if not chunks:
             raise RagError("The PDF contains no text to index.")
 
+        # Cap the number of chunks to keep the embedding matrix small.
+        if len(chunks) > self.max_chunks:
+            chunks = chunks[: self.max_chunks]
+
         try:
             embeddings = np.asarray(self._embedder(chunks), dtype=float)
+        except MemoryError as exc:
+            raise RagError(
+                "Out of memory while generating embeddings. "
+                "Try uploading a smaller PDF."
+            ) from exc
         except Exception as exc:
             raise RagError(f"Failed to generate embeddings: {exc}") from exc
 
@@ -130,7 +184,9 @@ class RagIndex:
         self.document_name = document_name or "uploaded document"
         return len(chunks)
 
-    def retrieve(self, question: str, top_k: Optional[int] = None) -> List[Tuple[str, float]]:
+    def retrieve(
+        self, question: str, top_k: Optional[int] = None
+    ) -> List[Tuple[str, float]]:
         """Return the top-k (chunk, similarity) pairs for a question."""
         if self.embeddings is None or not self.chunks:
             return []
@@ -138,6 +194,11 @@ class RagIndex:
         k = top_k or self.top_k
         try:
             query_vec = np.asarray(self._embedder([question]), dtype=float)[0]
+        except MemoryError as exc:
+            raise RagError(
+                "Out of memory while embedding the question. "
+                "Try asking a shorter question."
+            ) from exc
         except Exception as exc:
             raise RagError(f"Failed to embed the question: {exc}") from exc
 
@@ -149,7 +210,9 @@ class RagIndex:
             results.append((self.chunks[int(idx)], float(similarities[int(idx)])))
         return results
 
-    def answer(self, question: str, top_k: Optional[int] = None) -> Dict[str, Any]:
+    def answer(
+        self, question: str, top_k: Optional[int] = None
+    ) -> Dict[str, Any]:
         """Retrieve relevant chunks and generate an LLM answer from them.
 
         Returns a dict with:
@@ -180,7 +243,11 @@ class RagIndex:
             }
 
         # Filter out chunks below the relevance threshold.
-        relevant = [(text, score) for text, score in retrieved if score >= self.similarity_threshold]
+        relevant = [
+            (text, score)
+            for text, score in retrieved
+            if score >= self.similarity_threshold
+        ]
 
         if not relevant:
             return {
