@@ -9,6 +9,8 @@ from unittest import mock
 
 import numpy as np
 
+from openai import RateLimitError, APIConnectionError, AuthenticationError  # noqa: E402
+
 # Ensure the project root is importable when tests run from the tests folder.
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
@@ -23,7 +25,13 @@ from utils.pdf_utils import (
     MAX_PDF_SIZE,
     PdfExtractionError,
 )  # noqa: E402
-from utils.rag import RagIndex  # noqa: E402
+from utils.rag import (  # noqa: E402
+    RagError,
+    RagIndex,
+    ensure_embedding_model_loaded,
+    _default_embedder,
+    reset_embedding_model,
+)
 
 
 def _make_pdf(text: str) -> bytes:
@@ -74,6 +82,27 @@ def _fake_embedder(texts):
 def _fake_llm(prompt):
     """Canned LLM response that echoes that it used the document context."""
     return "Fake answer generated from the uploaded document context."
+
+
+def _make_openai_client(embedding=(0.1, 0.2, 0.3)):
+    """Build an OpenAI client stub whose embeddings.create returns fixed vectors.
+
+    No real network call is made.
+    """
+    client = mock.MagicMock()
+
+    def create(**kwargs):
+        inputs = kwargs["input"]
+        if isinstance(inputs, str):
+            inputs = [inputs]
+        data = [
+            mock.MagicMock(embedding=list(embedding), index=i)
+            for i in range(len(inputs))
+        ]
+        return mock.MagicMock(data=data)
+
+    client.embeddings.create = mock.MagicMock(side_effect=create)
+    return client
 
 
 class PdfUtilsTests(unittest.TestCase):
@@ -290,14 +319,14 @@ class PdfRagApiTests(unittest.TestCase):
         # The exception type should be included for debugging.
         self.assertEqual(data.get("exception_type"), "ValueError")
 
-    def test_warmup_returns_500_when_import_fails(self):
-        """POST /api/warmup returns 500 when sentence-transformers is not importable."""
+    def test_warmup_returns_500_when_key_missing(self):
+        """POST /api/warmup returns 500 when OPENAI_API_KEY is not configured."""
         from unittest import mock
         with mock.patch("app.ensure_embedding_model_loaded") as mock_warmup:
             mock_warmup.return_value = {
                 "loaded": False,
-                "error": "The sentence-transformers library is not installed. "
-                "Check requirements.txt and redeploy.",
+                "error": "OPENAI_API_KEY is not set. Configure it in your "
+                "environment (or Render dashboard) to use PDF-based RAG embeddings.",
             }
             resp = self.client.post(
                 "/api/warmup",
@@ -307,13 +336,15 @@ class PdfRagApiTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 500)
         data = resp.get_json()
         self.assertFalse(data["match_found"])
-        self.assertIn("sentence-transformers", data["error"])
+        self.assertIn("OPENAI_API_KEY", data["error"])
 
-    def test_warmup_returns_json_when_loader_raises(self):
-        """POST /api/warmup returns JSON 500 (never HTML) when the loader raises."""
+    def test_warmup_returns_500_when_openai_config_fails(self):
+        """POST /api/warmup returns JSON 500 when the OpenAI client fails to configure."""
         from unittest import mock
-        with mock.patch("app.ensure_embedding_model_loaded") as mock_warmup:
-            mock_warmup.side_effect = RuntimeError("CUDA out of memory")
+        with mock.patch("utils.rag._get_openai_client") as mock_client:
+            mock_client.side_effect = RagError(
+                "OPENAI_API_KEY is not set. Configure it in your environment."
+            )
             resp = self.client.post(
                 "/api/warmup",
                 data=json.dumps({}),
@@ -325,24 +356,7 @@ class PdfRagApiTests(unittest.TestCase):
         self.assertIsInstance(data, dict)
         self.assertFalse(data.get("match_found", True))
         self.assertIn("error", data)
-        self.assertEqual(data.get("exception_type"), "RuntimeError")
-
-    def test_warmup_returns_json_on_memory_error(self):
-        """POST /api/warmup returns JSON 500 (never HTML) on out-of-memory load."""
-        from unittest import mock
-        with mock.patch("utils.rag._get_embedding_model") as mock_loader:
-            mock_loader.side_effect = MemoryError("unable to allocate tensor")
-            resp = self.client.post(
-                "/api/warmup",
-                data=json.dumps({}),
-                content_type="application/json",
-            )
-        self.assertEqual(resp.status_code, 500)
-        self.assertEqual(resp.content_type, "application/json")
-        data = resp.get_json()
-        self.assertIsInstance(data, dict)
-        self.assertFalse(data.get("match_found", True))
-        self.assertIn("error", data)
+        self.assertIn("OPENAI_API_KEY", data["error"])
 
     def test_warmup_then_upload_flow(self):
         """Warmup succeeds, then PDF upload succeeds."""
@@ -371,6 +385,127 @@ class PdfRagApiTests(unittest.TestCase):
         self.assertEqual(data["chunks"], 3)
         self.assertEqual(data["document"], "test.pdf")
         self.assertIsNone(data["error"])
+
+
+class OpenAIEmbeddingTests(unittest.TestCase):
+    """Tests for the OpenAI Embeddings-backed embedder (mocked client).
+
+    No real OpenAI API calls are made.
+    """
+
+    def setUp(self):
+        reset_embedding_model()
+        self._env = mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-key-12345"})
+        self._env.start()
+        self.addCleanup(self._env.stop)
+        self.addCleanup(reset_embedding_model)
+
+    def test_ensure_embedding_model_loaded_with_key(self):
+        """A configured API key lets the client configure without a network call."""
+        result = ensure_embedding_model_loaded()
+        self.assertTrue(result["loaded"])
+        self.assertIsNone(result["error"])
+
+    def test_ensure_embedding_model_loaded_without_key(self):
+        """A missing API key is reported as not loaded with a clear error."""
+        reset_embedding_model()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            result = ensure_embedding_model_loaded()
+        self.assertFalse(result["loaded"])
+        self.assertIn("OPENAI_API_KEY", result["error"])
+
+    def test_embedder_returns_normalized_vectors(self):
+        """Embedded vectors are unit length so dot product == cosine similarity."""
+        with mock.patch("utils.rag._get_openai_client", return_value=_make_openai_client()):
+            embed = _default_embedder()
+            vectors = embed(["alpha beta gamma", "delta epsilon zeta"])
+        self.assertEqual(vectors.shape, (2, 3))
+        norms = np.linalg.norm(vectors, axis=1)
+        for norm in norms:
+            self.assertAlmostEqual(norm, 1.0, places=6)
+
+    def test_embedder_batches_large_input(self):
+        """More than EMBEDDING_BATCH_SIZE texts trigger multiple API calls."""
+        client = _make_openai_client()
+        with mock.patch("utils.rag._get_openai_client", return_value=client):
+            embed = _default_embedder()
+            texts = ["chunk text here"] * 150  # 2 batches of 100
+            vectors = embed(texts)
+        self.assertEqual(vectors.shape, (150, 3))
+        self.assertEqual(client.embeddings.create.call_count, 2)
+
+    def test_embedder_empty_input(self):
+        """Embedding an empty list returns an empty array without an API call."""
+        client = _make_openai_client()
+        with mock.patch("utils.rag._get_openai_client", return_value=client):
+            embed = _default_embedder()
+            vectors = embed([])
+        self.assertEqual(vectors.shape, (0, 0))
+        client.embeddings.create.assert_not_called()
+
+    def test_embedder_missing_key_raises(self):
+        """A missing API key raises a useful RagError."""
+        reset_embedding_model()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            embed = _default_embedder()
+            with self.assertRaises(RagError) as ctx:
+                embed(["hello"])
+        self.assertIn("OPENAI_API_KEY", str(ctx.exception))
+
+    def test_embedder_auth_error_raises(self):
+        """An invalid API key (401) raises a useful RagError."""
+        from openai import AuthenticationError
+        client = _make_openai_client()
+        client.embeddings.create = mock.Mock(
+            side_effect=AuthenticationError(
+                message="invalid key", response=mock.MagicMock(), body={}
+            )
+        )
+        with mock.patch("utils.rag._get_openai_client", return_value=client):
+            embed = _default_embedder()
+            with self.assertRaises(RagError) as ctx:
+                embed(["hello"])
+        self.assertIn("API key", str(ctx.exception))
+
+    def test_embedder_rate_limit_raises(self):
+        """A rate limit (429) raises a useful RagError."""
+        client = _make_openai_client()
+        client.embeddings.create = mock.Mock(
+            side_effect=RateLimitError(
+                message="rate limited", response=mock.MagicMock(), body={}
+            )
+        )
+        with mock.patch("utils.rag._get_openai_client", return_value=client):
+            embed = _default_embedder()
+            with self.assertRaises(RagError) as ctx:
+                embed(["hello"])
+        self.assertIn("rate limit", str(ctx.exception).lower())
+
+    def test_embedder_network_error_raises(self):
+        """A network error raises a useful RagError."""
+        client = _make_openai_client()
+        client.embeddings.create = mock.Mock(
+            side_effect=APIConnectionError(
+                message="network down", request=mock.MagicMock()
+            )
+        )
+        with mock.patch("utils.rag._get_openai_client", return_value=client):
+            embed = _default_embedder()
+            with self.assertRaises(RagError) as ctx:
+                embed(["hello"])
+        self.assertIn("Network error", str(ctx.exception))
+
+    def test_add_document_uses_openai_embeddings(self):
+        """RagIndex.add_document embeds chunks via OpenAI (mocked, no network)."""
+        client = _make_openai_client(embedding=(0.5, 0.5, 0.0, 0.0))
+        with mock.patch("utils.rag._get_openai_client", return_value=client):
+            index = RagIndex()
+            count = index.add_document("One. Two. Three. Four. Five.")
+        self.assertGreater(count, 0)
+        self.assertIsNotNone(index.embeddings)
+        self.assertEqual(len(index.chunks), count)
+        self.assertEqual(index.embeddings.shape[0], count)
+        client.embeddings.create.assert_called()
 
 
 class KnowledgeAgentTests(unittest.TestCase):

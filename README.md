@@ -25,7 +25,8 @@ source note, and provides an answer based on that source.
 This is a working full-stack application — not a static demo. The built-in
 knowledge-base mode runs locally without an API key or internet connection
 after dependencies are installed. PDF/RAG mode additionally requires an
-`OPENAI_API_KEY` and internet access for the LLM (embeddings are local).
+`OPENAI_API_KEY` and internet access for the OpenAI Embeddings API
+(`text-embedding-3-small`) and the LLM.
 
 ## Folder structure
 
@@ -132,12 +133,16 @@ Render deploys directly from this repository (see `render.yaml`):
    # optional, if you have the Render CLI
    render deploy
    ```
-3. Add `OPENAI_API_KEY` as an **environment variable** (mark it as a secret) in the Render dashboard — this is required only for PDF-based RAG answers.
-4. The build installs CPU-only PyTorch to keep the image small; PyTorch is loaded lazily (only when a PDF is uploaded), so the built-in knowledge base works without it.
+3. Add `OPENAI_API_KEY` as an **environment variable** (mark it as a secret) in the Render dashboard — this is required only for PDF-based RAG answers/embeddings.
+4. The build installs Python dependencies from `requirements.txt` (including `openai`). No PyTorch or `sentence-transformers` is installed, keeping the build small and avoiding out-of-memory on Render's free tier.
 
 ### Memory / plan note
 
-`sentence-transformers` loads PyTorch, which needs roughly 300–500 MB RAM when a PDF is indexed. Render's **free tier (512 MB)** is tight for this and may run out of memory. If indexing/uploading fails with memory errors, upgrade to a paid instance (e.g. Render Starter, ~2 GB RAM) or keep using the built-in knowledge base mode, which is lightweight and needs no PyTorch.
+`text-embedding-3-small` embeddings are fetched from the OpenAI API in small
+batches, so no large model weights are loaded into memory. This avoids the
+out-of-memory crashes that a local PyTorch / `sentence-transformers` model
+caused on Render's free tier (512 MB). The built-in knowledge base works
+without any API key.
 
 ## LLM API key (required only for PDF/RAG mode)
 
@@ -161,8 +166,8 @@ Retrieval-Augmented Generation (RAG):
 
 1. **Extract** text from the PDF (`pypdf`).
 2. **Chunk** the text into overlapping segments.
-3. **Embed** each chunk with a lightweight local model
-   (`sentence-transformers/all-MiniLM-L6-v2`).
+3. **Embed** each chunk using the OpenAI Embeddings API
+   (`text-embedding-3-small`), sent in small batches.
 4. **Retrieve** the top-k most similar chunks for your question using cosine
    similarity.
 5. **Generate** an answer with an LLM using only the retrieved chunks as context.
@@ -182,9 +187,9 @@ PDF/RAG answers use an LLM via the OpenAI API. Set the environment variable
 The built-in knowledge base (TF-IDF mode) does **not** require any API key and
 works offline. Only PDF/RAG mode needs `OPENAI_API_KEY`.
 
-Note: `sentence-transformers` pulls in PyTorch, which is large. For Render
-deployment, ensure the instance has enough memory/disk (a paid instance is
-recommended), or install CPU-only PyTorch if needed.
+Note: Embeddings now come from the OpenAI API (`text-embedding-3-small`), so
+PyTorch and `sentence-transformers` are no longer required. Keep the build
+light by installing only `requirements.txt`.
 
 ### How it works under the hood
 

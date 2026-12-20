@@ -8,13 +8,19 @@ can be tested independently. It provides:
 - ``generate_answer``: builds a prompt from retrieved chunks and asks an LLM to
   answer *only* from that context.
 
-The embedding model is loaded once per process (module-level singleton) and
-reused across all calls so PyTorch + model weights are not repeatedly loaded
-into memory — this prevents out-of-memory crashes on low-memory instances such
-as Render's free tier.
+Embeddings are produced with the OpenAI Embeddings API
+(``text-embedding-3-small``) instead of a local SentenceTransformer/PyTorch
+model. This removes the large PyTorch dependency and the one-time model
+load that caused Render ``WORKER TIMEOUT`` and out-of-memory crashes on the
+free tier.
 
-The embedding model and the LLM client are injectable so the core retrieval
-and prompt logic can be tested without downloading models or calling an API.
+Texts are embedded in bounded batches to control memory and API usage, and
+returned vectors are unit-normalized so the dot product equals cosine
+similarity (matching the retrieval math below).
+
+The OpenAI client is created once per process (module-level singleton) and
+reused across all calls. The embedding model and the LLM client are injectable
+so the core retrieval and prompt logic can be tested without calling an API.
 """
 
 from __future__ import annotations
@@ -24,16 +30,23 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+try:
+    import openai
+    from openai import OpenAI
+except ImportError:  # pragma: no cover - openai is a declared dependency
+    openai = None  # type: ignore[assignment]
+    OpenAI = None  # type: ignore[assignment]
 
-DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+DEFAULT_EMBEDDING_MODEL = "text-embedding-3-small"
 DEFAULT_LLM_MODEL = "gpt-4o-mini"
 DEFAULT_TOP_K = 3
 
-# Bump this whenever DEFAULT_EMBEDDING_MODEL changes so any cached model
-# instance and in-memory embeddings built with the old model are discarded
-# and regenerated with the new one. Prevents silently mixing embeddings
-# from two different models (which would break cosine similarity).
-EMBEDDING_MODEL_VERSION = "all-MiniLM-L6-v2-v1"
+# Bump this whenever DEFAULT_EMBEDDING_MODEL changes so any cached client
+# and stored embeddings are discarded and regenerated with the new model.
+# Prevents silently mixing embeddings from two different models (which would
+# break cosine similarity).
+EMBEDDING_MODEL_VERSION = "text-embedding-3-small-v1"
 
 # Memory safeguards for low-memory Render instances.
 MAX_PDF_PAGES = 40          # maximum pages to extract from a PDF
@@ -42,98 +55,134 @@ MAX_CHUNKS = 150            # maximum chunks to embed per document
 CHUNK_SIZE = 500            # smaller chunks reduce the embedding matrix size
 CHUNK_OVERLAP = 50          # small overlap between chunks
 
+# OpenAI Embeddings API usage controls.
+# OpenAI accepts up to 2048 inputs per embeddings request; keep batches much
+# smaller to bound memory and API usage per request.
+EMBEDDING_BATCH_SIZE = 100
+
 
 class RagError(Exception):
     """Raised when the RAG pipeline cannot operate correctly."""
 
 
-# Module-level singleton: the embedding model is loaded once per process.
-_embedding_model_instance = None
-_embedding_model_version = None
+# Module-level singleton: the OpenAI client is created once per process.
+_openai_client = None
+_openai_client_version = None
 
 
 def reset_embedding_model() -> None:
-    """Drop the cached embedding model so it reloads on next use.
+    """Drop the cached OpenAI client so it is recreated on next use.
 
     Used by tests and by callers that change DEFAULT_EMBEDDING_MODEL at
     runtime so embeddings are regenerated with the new model.
     """
-    global _embedding_model_instance, _embedding_model_version
-    _embedding_model_instance = None
-    _embedding_model_version = None
+    global _openai_client, _openai_client_version
+    _openai_client = None
+    _openai_client_version = None
 
 
-def _get_embedding_model():
-    """Return a cached SentenceTransformer instance, loading it once.
+def _get_openai_client():
+    """Return a cached OpenAI client, creating it once from OPENAI_API_KEY.
 
-    The model is reloaded whenever EMBEDDING_MODEL_VERSION changes, which
-    forces any downstream stored embeddings to be regenerated with the new
-    model rather than being reused stale.
+    No network call is made here; only the client object is constructed.
+
+    Raises:
+        RagError: If OPENAI_API_KEY is not set, the openai library is missing,
+            or the client cannot be created.
     """
-    global _embedding_model_instance, _embedding_model_version
-    if (
-        _embedding_model_instance is None
-        or _embedding_model_version != EMBEDDING_MODEL_VERSION
-    ):
-        from sentence_transformers import SentenceTransformer
-
-        _embedding_model_instance = SentenceTransformer(DEFAULT_EMBEDDING_MODEL)
-        _embedding_model_version = EMBEDDING_MODEL_VERSION
-    return _embedding_model_instance
+    global _openai_client, _openai_client_version
+    if _openai_client is None or _openai_client_version != EMBEDDING_MODEL_VERSION:
+        if OpenAI is None:
+            raise RagError(
+                "The openai library is not installed. "
+                "Check requirements.txt and redeploy."
+            )
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            raise RagError(
+                "OPENAI_API_KEY is not set. Configure it in your environment "
+                "(or Render dashboard) to use PDF-based RAG embeddings."
+            )
+        _openai_client = OpenAI(api_key=api_key)
+        _openai_client_version = EMBEDDING_MODEL_VERSION
+    return _openai_client
 
 
 def ensure_embedding_model_loaded() -> Dict[str, Any]:
-    """Ensure the embedding model is loaded into memory.
+    """Ensure the OpenAI client can be configured from OPENAI_API_KEY.
 
-    Returns a dict with ``loaded`` (bool) and ``error`` (str | None).
-    Calling this before the first PDF upload pre-loads PyTorch + model
-    weights so the upload request doesn't have to pay the one-time
-    model-download/load cost mid-request.
+    Does not call the OpenAI API, so warmup is free, fast, and makes no real
+    network request. Returns a dict with ``loaded`` (bool) and ``error``
+    (str | None).
     """
     try:
-        _get_embedding_model()
+        _get_openai_client()
         return {"loaded": True, "error": None}
-    except MemoryError as exc:
-        return {
-            "loaded": False,
-            "error": "Out of memory while loading the embedding model. "
-            "Try a paid Render instance (2 GB+ RAM).",
-        }
-    except ImportError as exc:
-        return {
-            "loaded": False,
-            "error": (
-                "The sentence-transformers library is not installed. "
-                "Check requirements.txt and redeploy."
-            ),
-        }
+    except RagError as exc:
+        return {"loaded": False, "error": str(exc)}
     except Exception as exc:
-        return {"loaded": False, "error": f"Failed to load embedding model: {exc}"}
+        return {"loaded": False, "error": f"Failed to configure OpenAI client: {exc}"}
 
 
 def _default_embedder() -> Callable[[Sequence[str]], np.ndarray]:
-    """Return a function that embeds texts using the cached model.
+    """Return a function that embeds texts using the OpenAI Embeddings API.
 
-    The model itself is loaded exactly once (the first time this is called)
-    and reused thereafter, so we never reload PyTorch + weights per request.
+    Texts are sent in bounded batches (``EMBEDDING_BATCH_SIZE``) to control
+    memory and API usage. Returned vectors are unit-normalized so dot product
+    equals cosine similarity, matching the retrieval math in ``RagIndex``.
+
+    Raises:
+        RagError: If the OpenAI API key is missing, the API returns an error,
+            the rate limit is hit, or a network error occurs.
     """
 
     def embed(texts: Sequence[str]) -> np.ndarray:
-        model = _get_embedding_model()
-        try:
-            # normalize_embeddings=True makes dot product == cosine similarity.
-            return model.encode(
-                list(texts), normalize_embeddings=True, convert_to_numpy=True
-            )
-        except MemoryError as exc:
-            raise MemoryError(
-                "Out of memory while generating embeddings. "
-                "Try uploading a smaller PDF."
-            ) from exc
-        except Exception as exc:
-            raise RuntimeError(
-                f"Embedding model failed during encoding: {exc}"
-            ) from exc
+        client = _get_openai_client()
+        text_list = [t for t in texts]
+        vectors: List[List[float]] = []
+        for start in range(0, len(text_list), EMBEDDING_BATCH_SIZE):
+            batch = text_list[start:start + EMBEDDING_BATCH_SIZE]
+            try:
+                response = client.embeddings.create(
+                    model=DEFAULT_EMBEDDING_MODEL,
+                    input=batch,
+                )
+            except openai.AuthenticationError as exc:
+                raise RagError(
+                    "Invalid OpenAI API key. Check OPENAI_API_KEY."
+                ) from exc
+            except openai.PermissionDeniedError as exc:
+                raise RagError(
+                    "OpenAI API key lacks permission to create embeddings."
+                ) from exc
+            except openai.RateLimitError as exc:
+                raise RagError(
+                    "OpenAI rate limit reached while embedding. "
+                    "Please try again shortly."
+                ) from exc
+            except openai.APIConnectionError as exc:
+                raise RagError(
+                    "Network error connecting to OpenAI. "
+                    "Check your internet connection."
+                ) from exc
+            except openai.APIStatusError as exc:
+                status = getattr(exc, "code", None)
+                raise RagError(
+                    f"OpenAI API error (HTTP {status}) while embedding: {exc}"
+                ) from exc
+            except Exception as exc:
+                raise RagError(f"Failed to generate embeddings: {exc}") from exc
+
+            for item in sorted(response.data, key=lambda d: getattr(d, "index", 0)):
+                vectors.append(item.embedding)
+
+        if not vectors:
+            return np.zeros((0, 0), dtype=float)
+        embeddings = np.asarray(vectors, dtype=float)
+        # Unit-normalize so dot product == cosine similarity.
+        norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
+        norms = np.where(norms == 0, 1.0, norms)
+        return embeddings / norms
 
     return embed
 
@@ -181,7 +230,7 @@ class RagIndex:
 
         Args:
             embedder: Callable mapping a list of strings to a numpy array of
-                normalized embeddings. Defaults to sentence-transformers.
+                normalized embeddings. Defaults to OpenAI Embeddings API.
             llm: Callable mapping a prompt string to a model answer. Defaults
                 to OpenAI.
             top_k: Number of chunks to retrieve per question.
