@@ -143,8 +143,20 @@ def ask() -> Any:
 
 @app.route("/api/warmup", methods=["POST"])
 def warmup() -> Any:
-    """Pre-load the embedding model into memory."""
-    result = ensure_embedding_model_loaded()
+    """Pre-load the embedding model into memory (lazy; loaded once per process).
+
+    Always returns JSON, never HTML, so callers can handle failures
+    programmatically. The model is cached after the first successful load and is
+    never re-loaded on subsequent requests.
+    """
+    try:
+        result = ensure_embedding_model_loaded()
+    except Exception as exc:  # pragma: no cover - defense in depth
+        exc_type = _log_exception("/api/warmup", exc)
+        return _json_error(
+            f"Embedding model warmup failed: {exc}", 500,
+            exception_type=exc_type,
+        )
     if result["error"]:
         _log_exception("/api/warmup", RuntimeError(result["error"]))
         return _json_error(result["error"], 500)

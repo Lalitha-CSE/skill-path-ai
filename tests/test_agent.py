@@ -309,6 +309,41 @@ class PdfRagApiTests(unittest.TestCase):
         self.assertFalse(data["match_found"])
         self.assertIn("sentence-transformers", data["error"])
 
+    def test_warmup_returns_json_when_loader_raises(self):
+        """POST /api/warmup returns JSON 500 (never HTML) when the loader raises."""
+        from unittest import mock
+        with mock.patch("app.ensure_embedding_model_loaded") as mock_warmup:
+            mock_warmup.side_effect = RuntimeError("CUDA out of memory")
+            resp = self.client.post(
+                "/api/warmup",
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 500)
+        self.assertEqual(resp.content_type, "application/json")
+        data = resp.get_json()
+        self.assertIsInstance(data, dict)
+        self.assertFalse(data.get("match_found", True))
+        self.assertIn("error", data)
+        self.assertEqual(data.get("exception_type"), "RuntimeError")
+
+    def test_warmup_returns_json_on_memory_error(self):
+        """POST /api/warmup returns JSON 500 (never HTML) on out-of-memory load."""
+        from unittest import mock
+        with mock.patch("utils.rag._get_embedding_model") as mock_loader:
+            mock_loader.side_effect = MemoryError("unable to allocate tensor")
+            resp = self.client.post(
+                "/api/warmup",
+                data=json.dumps({}),
+                content_type="application/json",
+            )
+        self.assertEqual(resp.status_code, 500)
+        self.assertEqual(resp.content_type, "application/json")
+        data = resp.get_json()
+        self.assertIsInstance(data, dict)
+        self.assertFalse(data.get("match_found", True))
+        self.assertIn("error", data)
+
     def test_warmup_then_upload_flow(self):
         """Warmup succeeds, then PDF upload succeeds."""
         from unittest import mock

@@ -29,6 +29,12 @@ DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 DEFAULT_LLM_MODEL = "gpt-4o-mini"
 DEFAULT_TOP_K = 3
 
+# Bump this whenever DEFAULT_EMBEDDING_MODEL changes so any cached model
+# instance and in-memory embeddings built with the old model are discarded
+# and regenerated with the new one. Prevents silently mixing embeddings
+# from two different models (which would break cosine similarity).
+EMBEDDING_MODEL_VERSION = "all-MiniLM-L6-v2-v1"
+
 # Memory safeguards for low-memory Render instances.
 MAX_PDF_PAGES = 40          # maximum pages to extract from a PDF
 MAX_DOCUMENT_CHARS = 120000 # maximum document characters to index
@@ -43,15 +49,36 @@ class RagError(Exception):
 
 # Module-level singleton: the embedding model is loaded once per process.
 _embedding_model_instance = None
+_embedding_model_version = None
+
+
+def reset_embedding_model() -> None:
+    """Drop the cached embedding model so it reloads on next use.
+
+    Used by tests and by callers that change DEFAULT_EMBEDDING_MODEL at
+    runtime so embeddings are regenerated with the new model.
+    """
+    global _embedding_model_instance, _embedding_model_version
+    _embedding_model_instance = None
+    _embedding_model_version = None
 
 
 def _get_embedding_model():
-    """Return a cached SentenceTransformer instance, loading it once."""
-    global _embedding_model_instance
-    if _embedding_model_instance is None:
+    """Return a cached SentenceTransformer instance, loading it once.
+
+    The model is reloaded whenever EMBEDDING_MODEL_VERSION changes, which
+    forces any downstream stored embeddings to be regenerated with the new
+    model rather than being reused stale.
+    """
+    global _embedding_model_instance, _embedding_model_version
+    if (
+        _embedding_model_instance is None
+        or _embedding_model_version != EMBEDDING_MODEL_VERSION
+    ):
         from sentence_transformers import SentenceTransformer
 
         _embedding_model_instance = SentenceTransformer(DEFAULT_EMBEDDING_MODEL)
+        _embedding_model_version = EMBEDDING_MODEL_VERSION
     return _embedding_model_instance
 
 
