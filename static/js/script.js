@@ -30,6 +30,15 @@
   let currentSource = "knowledge";
   let uploadedPdf = null; // { name, chunks }
 
+  const summarizeButton = document.getElementById("summarize-pdf-button");
+  const summaryLoader = document.getElementById("summary-pdf-loader");
+  const summaryLoaderText = document.getElementById("summary-pdf-loader-text");
+  const summaryError = document.getElementById("summary-pdf-error");
+  const summaryResult = document.getElementById("summary-pdf-result");
+  const summaryResultTopic = document.getElementById("summary-pdf-result-topic");
+  const summaryPointsPill = document.getElementById("summary-pdf-points-pill");
+  const summarySummary = document.getElementById("summary-pdf-summary");
+
   // Character counter
   input.addEventListener("input", function () {
     const remaining = MAX_LENGTH - input.value.length;
@@ -176,9 +185,11 @@
       pdfStatus.textContent = "Uploaded: " + data.document + " (" + data.chunks + " chunks)";
       pdfStatus.style.color = "var(--success)";
       sourcePdf.disabled = false;
+      summarizeButton.disabled = false;
       setSource("pdf");
     } catch (err) {
       uploadedPdf = null;
+      summarizeButton.disabled = true;
       const msg = isNetworkError(err)
         ? "Network error while uploading. The server may have run out of memory while loading the embedding model. Try clicking 'Uploaded PDF' to initialize, then upload again."
         : err.message || "Upload failed.";
@@ -208,9 +219,17 @@
     dropZone.addEventListener("drop", function (event) {
       event.preventDefault();
       dropZone.classList.remove("dragover");
-      const file = event.dataTransfer.files && event.dataTransfer.files[0];
-      if (file) uploadPdf(file);
-    });
+    const file = event.dataTransfer.files && event.dataTransfer.files[0];
+    if (file) uploadPdf(file);
+  });
+
+  summarizeButton.addEventListener("click", function () {
+    if (!uploadedPdf) {
+      setError("Please upload a PDF first.");
+      return;
+    }
+    summarizePdf();
+  });
   }
 
   function renderResult(data) {
@@ -273,6 +292,108 @@
     resultCard.classList.remove("hidden");
     showLoader(false);
     input.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function summarizePdf() {
+    hideSummaryResults();
+    summaryError.style.display = "none";
+    summaryError.textContent = "";
+    summaryLoader.style.display = "flex";
+    summarizeButton.disabled = true;
+
+    try {
+      const response = await fetch("/api/summary-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ max_points: 5 }),
+      });
+
+      let data;
+      try {
+        data = await response.json();
+      } catch (parseErr) {
+        throw new Error("Server returned an invalid response.");
+      }
+
+      summaryLoader.style.display = "none";
+      summarizeButton.disabled = false;
+
+      if (!response.ok) {
+        if (data && data.error) {
+          summaryError.textContent = data.error;
+        } else {
+          summaryError.textContent = "Server error (status " + response.status + ").";
+        }
+        summaryError.style.display = "block";
+        return;
+      }
+
+      renderSummary(data);
+    } catch (err) {
+      summaryLoader.style.display = "none";
+      summarizeButton.disabled = false;
+      summaryError.textContent =
+        isNetworkError(err)
+          ? "Unable to reach the server. Make sure Flask is running."
+          : err.message || "Summarize failed.";
+      summaryError.style.display = "block";
+      console.error("[Skill Path AI] Summarize error:", err);
+    }
+  }
+
+  function hideSummaryResults() {
+    summaryResult.classList.add("hidden");
+    summaryError.classList.add("hidden");
+    summaryError.textContent = "";
+  }
+
+  function renderSummary(data) {
+    hideSummaryResults();
+
+    if (data.error) {
+      summaryError.textContent = data.error || "Unable to summarize the PDF.";
+      summaryError.style.display = "block";
+      summaryLoader.style.display = "none";
+      return;
+    }
+
+    if (!data.match_found) {
+      summaryError.textContent =
+        data.error || "No content found to summarize.";
+      summaryError.style.display = "block";
+      summaryLoader.style.display = "none";
+      return;
+    }
+
+    const pointsCount = data.points_count !== undefined ? data.points_count : 0;
+    summaryPointsPill.textContent = "Points: " + pointsCount;
+    summaryResultTopic.textContent = data.document
+      ? "PDF Summary — " + data.document
+      : "PDF Summary";
+
+    const points = data.points || [];
+    if (points.length) {
+      const items = points.map(function (p) {
+        const page = p.page !== undefined ? ' <span class="summary-page">(page ' + p.page + ")</span>" : "";
+        return (
+          "<li><strong>" + escapeHtml(p.text || "") + "</strong>" + page + "</li>"
+        );
+      }).join("");
+      summarySummary.innerHTML =
+        "<ul class=\"summary-list\">" + items + "</ul>";
+    } else {
+      summarySummary.textContent = data.summary || "No summary generated.";
+    }
+
+    summaryResult.classList.remove("hidden");
+    input.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function escapeHtml(text) {
+    if (!text) return "";
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
   }
 
   async function handleSubmit(event) {

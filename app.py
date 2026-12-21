@@ -321,6 +321,62 @@ def ask_pdf() -> Any:
     ), status
 
 
+@app.route("/api/summary-pdf", methods=["POST"])
+def summary_pdf() -> Any:
+    """Generate an extractive summary of the uploaded PDF (local TF-IDF).
+
+    Returns bullet-point summary sentences with their source page numbers.
+    Requires a PDF to have been uploaded first.
+    """
+    if rag_index.embeddings is None or not rag_index.chunks:
+        return _json_error(
+            "No PDF has been uploaded yet. Please upload a PDF first.", 409
+        )
+
+    if not request.is_json:
+        return _json_error("Request must be JSON.", 415)
+
+    payload: Dict[str, Any] = request.get_json(silent=True) or {}
+    max_points_raw = payload.get("max_points", 5)
+
+    try:
+        max_points = int(max_points_raw)
+    except (TypeError, ValueError):
+        return _json_error("max_points must be an integer.", 400)
+
+    if max_points < 1:
+        max_points = 1
+    if max_points > 20:
+        max_points = 20
+
+    try:
+        result = rag_index.summarize(max_points=max_points)
+    except RagError as exc:
+        return _json_error(str(exc), 500)
+    except MemoryError as exc:
+        _log_exception("PDF summary", exc)
+        return _json_error(
+            "Out of memory while summarizing. Try a smaller PDF.", 500
+        )
+    except Exception as exc:
+        exc_type = _log_exception("PDF summary", exc)
+        return _json_error("Could not summarize the PDF document.", 500,
+                           exception_type=exc_type)
+
+    status = 200 if result.get("error") is None else 500
+    return jsonify(
+        {
+            "match_found": result.get("match_found", False),
+            "summary": result.get("summary", ""),
+            "points": result.get("points", []),
+            "document": rag_index.document_name or "uploaded PDF",
+            "points_count": len(result.get("points", [])),
+            "warning": None,
+            "error": result.get("error"),
+        }
+    ), status
+
+
 @app.errorhandler(404)
 def not_found(error: Any) -> Any:
     """Friendly 404 handler."""

@@ -57,6 +57,9 @@
             </label>
             <input type="file" id="pdf-input" accept="application/pdf,.pdf" hidden>
             <div class="pdf-status" id="pdf-status">No PDF uploaded.</div>
+            <button type="button" id="summarize-pdf-button" class="btn btn-secondary summary-btn" disabled>
+              Summarize PDF
+            </button>
           </div>
 
           <form id="ask-form" novalidate>
@@ -105,6 +108,21 @@
           <div id="no-match" class="no-match hidden">
             <h3>No relevant note found</h3>
             <p id="no-match-message"></p>
+          </div>
+
+          <div id="summary-pdf-loader" class="loader hidden" role="status" aria-live="polite">
+            <span class="loader-spinner"></span>
+            <span id="summary-pdf-loader-text">Summarizing document...</span>
+          </div>
+
+          <div id="summary-pdf-error" class="error-message hidden" role="alert"></div>
+
+          <div id="summary-pdf-result" class="result-card hidden">
+            <h3 id="summary-pdf-result-topic" class="result-topic">PDF Summary</h3>
+            <div class="result-meta">
+              <span class="pill score-pill" id="summary-pdf-points-pill">Points: —</span>
+            </div>
+            <div id="summary-pdf-summary" class="result-answer"></div>
           </div>
         </div>
       </div>

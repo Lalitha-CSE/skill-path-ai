@@ -346,3 +346,126 @@ class RagIndex:
             ],
             "error": None,
         }
+
+    def summarize(
+        self, max_points: int = 5
+    ) -> Dict[str, Any]:
+        """Generate an extractive summary of the indexed PDF document.
+
+        Selects the most important sentences using TF-IDF importance scoring
+        (no external model or paid API call). Each summary point is a verbatim
+        sentence from the uploaded document, tagged with its source page.
+
+        Args:
+            max_points: Maximum number of summary bullet points to return.
+
+        Returns:
+            A dict with:
+                - match_found: bool
+                - summary: str  (bullet-point summary text)
+                - points: list of {"text": str, "page": int, "score": float} dicts
+                - error: str | None
+        """
+        if self.embeddings is None or not self.chunks:
+            return {
+                "match_found": False,
+                "summary": "",
+                "points": [],
+                "error": (
+                    "No PDF has been uploaded yet. Please upload a PDF first."
+                ),
+            }
+
+        from utils.pdf_utils import _split_sentences
+
+        # Collect all sentences with their page numbers.
+        sentence_data: List[Dict[str, Any]] = []
+        for chunk_index, (chunk_text, page) in enumerate(
+            zip(self.chunks, self.chunk_pages)
+        ):
+            sentences = _split_sentences(chunk_text)
+            for sentence in sentences:
+                if sentence and len(sentence) > 10:
+                    sentence_data.append(
+                        {
+                            "text": sentence,
+                            "page": page,
+                            "chunk_index": chunk_index,
+                        }
+                    )
+
+        if not sentence_data:
+            return {
+                "match_found": False,
+                "summary": "",
+                "points": [],
+                "error": "No sentences found in the uploaded document.",
+            }
+
+        sentence_texts = [s["text"] for s in sentence_data]
+
+        # Fit TF-IDF on sentences to score importance.
+        sentence_vectorizer = TfidfVectorizer(stop_words="english")
+        try:
+            sentence_matrix = sentence_vectorizer.fit_transform(sentence_texts)
+        except ValueError as exc:
+            return {
+                "match_found": False,
+                "summary": "",
+                "points": [],
+                "error": f"Failed to vectorize sentences: {exc}",
+            }
+
+        # Score each sentence by mean TF-IDF weight (topic distinctiveness).
+        scores = np.asarray(sentence_matrix.mean(axis=1)).ravel()
+
+        # Rank sentences by importance score, descending.
+        order = np.argsort(-scores)
+
+        # Select top sentences, deduplicating near-duplicates.
+        selected_indices: List[int] = []
+        selected_vectors = []
+        for idx in order:
+            if len(selected_indices) >= max_points:
+                break
+            sentence_idx = int(idx)
+            sentence_vec = sentence_matrix[sentence_idx]
+
+            is_duplicate = False
+            for sel_vec in selected_vectors:
+                sim = float((sentence_vec @ sel_vec.T).toarray()[0][0])
+                if sim > 0.85:
+                    is_duplicate = True
+                    break
+
+            if not is_duplicate:
+                selected_indices.append(sentence_idx)
+                selected_vectors.append(sentence_vec)
+
+        # Order selected points by page for readability.
+        selected_indices.sort(
+            key=lambda i: (
+                sentence_data[i]["page"],
+                sentence_data[i]["chunk_index"],
+            )
+        )
+
+        points = []
+        for sentence_idx in selected_indices:
+            s = sentence_data[sentence_idx]
+            points.append(
+                {
+                    "text": s["text"],
+                    "page": s["page"],
+                    "score": round(float(scores[sentence_idx]), 4),
+                }
+            )
+
+        summary = "\n".join(f"• {p['text']}" for p in points)
+
+        return {
+            "match_found": True,
+            "summary": summary,
+            "points": points,
+            "error": None,
+        }

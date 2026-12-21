@@ -526,6 +526,123 @@ class PdfRagApiTests(unittest.TestCase):
         data_after = resp.get_json()
         self.assertFalse(data_after["match_found"])
 
+    def test_summary_pdf_returns_verbatim_sentences_with_pages(self):
+        """Summarize returns verbatim sentences tagged with correct page numbers."""
+        pdf_bytes = _make_multi_page_pdf(
+            [
+                "Overfitting occurs when a model memorizes training data noise. "
+                "Cross-validation estimates generalization error reliably.",
+                "Regularization penalizes large weights to reduce model complexity. "
+                "Dropout randomly zeros neurons during training.",
+            ]
+        )
+        self._upload(pdf_bytes, filename="summary.pdf")
+
+        resp = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 4}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertIsNone(data["error"])
+        self.assertGreater(data["points_count"], 0)
+        self.assertGreaterEqual(len(data["points"]), 1)
+
+        # Every point should be a verbatim sentence from the document.
+        full_text = " ".join(
+            ["Overfitting occurs when a model memorizes training data noise.",
+             "Cross-validation estimates generalization error reliably.",
+             "Regularization penalizes large weights to reduce model complexity.",
+             "Dropout randomly zeros neurons during training."]
+        )
+        for p in data["points"]:
+            self.assertIsInstance(p["text"], str)
+            self.assertGreater(len(p["text"]), 0)
+            self.assertIsInstance(p["page"], int)
+            self.assertIn(p["page"], [1, 2])
+            self.assertIsInstance(p["score"], (int, float))
+            self.assertIn(p["text"], full_text)
+
+        # Summary string should contain bullet points.
+        self.assertIn("•", data["summary"])
+
+    def test_summary_pdf_respects_max_points_cap(self):
+        """max_points caps the number of summary points returned."""
+        pdf_bytes = _make_multi_page_pdf(
+            [
+                "Alpha beta gamma delta epsilon zeta eta theta iota kappa.",
+                "Lambda mu nu xi omicron pi rho sigma tau upsilon.",
+            ]
+        )
+        self._upload(pdf_bytes, filename="cap.pdf")
+
+        resp = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertLessEqual(len(data["points"]), 2)
+
+    def test_summary_pdf_clamps_max_points(self):
+        """max_points above the cap (20) is clamped down."""
+        pdf_bytes = _make_pdf("One two three four five six seven eight nine ten.")
+        self._upload(pdf_bytes, filename="clamp.pdf")
+
+        resp = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 100}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertLessEqual(len(data["points"]), 20)
+
+    def test_summary_pdf_without_upload_returns_409(self):
+        """Summarize with no PDF uploaded returns 409."""
+        resp = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 5}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+        data = resp.get_json()
+        self.assertFalse(data["match_found"])
+        self.assertIn("upload", (data.get("error") or "").lower())
+
+    def test_summary_pdf_repeated_upload_isolation(self):
+        """Summary after re-upload reflects only the latest PDF."""
+        pdf_a = _make_pdf("Alpha beta gamma unique phrase AAAAA.")
+        pdf_b = _make_pdf("Delta epsilon zeta unique phrase BBBBB.")
+
+        self._upload(pdf_a, filename="doc_a.pdf")
+        resp_a = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 3}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_a.status_code, 200)
+        data_a = resp_a.get_json()
+        self.assertTrue(data_a["match_found"])
+        self.assertTrue(any("AAAAA" in p["text"] for p in data_a["points"]))
+
+        self._upload(pdf_b, filename="doc_b.pdf")
+        resp_b = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 3}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_b.status_code, 200)
+        data_b = resp_b.get_json()
+        self.assertTrue(data_b["match_found"])
+        self.assertTrue(any("BBBBB" in p["text"] for p in data_b["points"]))
+        self.assertFalse(any("AAAAA" in p["text"] for p in data_b["points"]))
+
 
 class TfidfRetrievalTests(unittest.TestCase):
     """Tests for local TF-IDF retrieval and extractive PDF Q&A."""

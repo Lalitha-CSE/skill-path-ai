@@ -488,6 +488,53 @@ a:hover {
   border: 1px solid var(--card-border);
 }
 
+/* Summary section */
+.btn-secondary {
+  background: var(--card-border);
+  color: var(--text);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.btn-secondary:disabled {
+  background: #475569;
+}
+
+.summary-list {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  color: var(--text);
+  font-size: 1.02rem;
+}
+
+.summary-list li {
+  margin-bottom: 10px;
+  list-style-type: none;
+  position: relative;
+  padding-left: 24px;
+}
+
+.summary-list li::before {
+  content: "•";
+  color: var(--accent);
+  position: absolute;
+  left: 0;
+  font-weight: 800;
+}
+
+.summary-list li strong {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.summary-list li span {
+  color: var(--text-muted);
+  font-size: 0.9em;
+  margin-left: 4px;
+}
+
 /* Learning paths */
 .paths-section {
   padding: 40px 0 70px;
