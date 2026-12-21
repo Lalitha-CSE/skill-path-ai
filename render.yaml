@@ -6,12 +6,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.13"
-      - key: OPENAI_API_KEY
-        sync: false
-      - key: LLM_MODEL
-        value: gpt-4o-mini
-    # Install Python dependencies from requirements.txt (includes openai for
-    # embeddings + LLM). No PyTorch / sentence-transformers is needed anymore,
-    # which keeps the build small and avoids out-of-memory on Render's free tier.
+    # Install Python dependencies from requirements.txt. No OpenAI, PyTorch, or
+    # sentence-transformers is needed; PDF RAG runs on local scikit-learn TF-IDF,
+    # keeping the build small and avoiding out-of-memory on Render's free tier.
     buildCommand: pip install -r requirements.txt
     startCommand: gunicorn app:app --workers 1 --bind 0.0.0.0:$PORT --timeout 180

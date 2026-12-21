@@ -3,7 +3,7 @@
 Serves the knowledge-agent website and exposes JSON question-answer endpoints:
 - /api/ask    : TF-IDF retrieval from the local knowledge base (no API key)
 - /api/upload-pdf : extract text from an uploaded PDF and index it
-- /api/ask-pdf: RAG over the uploaded PDF using embeddings + an LLM
+- /api/ask-pdf: RAG over the uploaded PDF using local TF-IDF + extractive QA (no API key)
 
 Retrieval logic lives in utils/ (knowledge_agent.py, rag.py, pdf_utils.py).
 All errors return JSON, never HTML.
@@ -78,11 +78,6 @@ except Exception:  # pragma: no cover - startup safeguard
 rag_index = RagIndex()
 
 
-def _llm_configured() -> bool:
-    """Return True if an OpenAI API key appears to be configured."""
-    return bool(os.environ.get("OPENAI_API_KEY"))
-
-
 def _json_error(message: str, status: int, **extra: Any) -> Any:
     payload: Dict[str, Any] = {"error": message, "match_found": False, "answer": message}
     payload.update(extra)
@@ -143,18 +138,17 @@ def ask() -> Any:
 
 @app.route("/api/warmup", methods=["POST"])
 def warmup() -> Any:
-    """Pre-load the embedding model into memory (lazy; loaded once per process).
+    """Pre-flight check (no-op; local TF-IDF needs no model pre-load).
 
-    Always returns JSON, never HTML, so callers can handle failures
-    programmatically. The model is cached after the first successful load and is
-    never re-loaded on subsequent requests.
+    Always returns JSON success. The TF-IDF vectorizer is built on first PDF
+    upload, so there is nothing to download or warm up here.
     """
     try:
         result = ensure_embedding_model_loaded()
     except Exception as exc:  # pragma: no cover - defense in depth
         exc_type = _log_exception("/api/warmup", exc)
         return _json_error(
-            f"Embedding model warmup failed: {exc}", 500,
+            f"Warmup failed: {exc}", 500,
             exception_type=exc_type,
         )
     if result["error"]:
@@ -163,7 +157,7 @@ def warmup() -> Any:
     return jsonify(
         {
             "match_found": True,
-            "answer": "Embedding model is ready.",
+            "answer": "PDF question answering is ready (local, no API key).",
             "error": None,
         }
     ), 200
@@ -177,6 +171,7 @@ def upload_pdf() -> Any:
     Every error returns JSON, never HTML.
     """
     logger.info("PDF upload requested")
+    global rag_index
 
     file = request.files.get("pdf")
     if file is None:
@@ -219,8 +214,11 @@ def upload_pdf() -> Any:
 
     logger.info("Extracted %d characters from PDF", len(text))
 
+    # Build a fresh index for this upload so the TF-IDF vectorizer is fitted
+    # only on this PDF's chunks. Previous uploads never affect the new index.
+    new_index = RagIndex()
     try:
-        chunk_count = rag_index.add_document(text, document_name=filename)
+        chunk_count = new_index.add_document(text, document_name=filename)
     except RagError as exc:
         return _json_error(str(exc), 400)
     except MemoryError as exc:
@@ -233,6 +231,10 @@ def upload_pdf() -> Any:
         return _json_error("Could not index the PDF document.", 500,
                            exception_type=exc_type)
 
+    # Swap in the new index only after successful processing; a failed upload
+    # leaves the previous active index untouched.
+    rag_index = new_index
+
     logger.info("PDF indexed: %d chunks", chunk_count)
 
     return jsonify(
@@ -241,7 +243,6 @@ def upload_pdf() -> Any:
             "answer": f"PDF '{filename}' processed successfully.",
             "document": filename,
             "chunks": chunk_count,
-            "llm_configured": _llm_configured(),
             "error": None,
         }
     ), 200
@@ -271,13 +272,6 @@ def ask_pdf() -> Any:
     if len(question) > MAX_QUESTION_LENGTH:
         return _json_error(
             f"Question is too long (maximum {MAX_QUESTION_LENGTH} characters).", 400
-        )
-
-    if not _llm_configured():
-        return _json_error(
-            "PDF-based Q&A requires OPENAI_API_KEY to be configured. "
-            "The knowledge base (TF-IDF) works without a key.",
-            503,
         )
 
     try:

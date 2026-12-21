@@ -24,9 +24,9 @@ source note, and provides an answer based on that source.
 
 This is a working full-stack application — not a static demo. The built-in
 knowledge-base mode runs locally without an API key or internet connection
-after dependencies are installed. PDF/RAG mode additionally requires an
-`OPENAI_API_KEY` and internet access for the OpenAI Embeddings API
-(`text-embedding-3-small`) and the LLM.
+after dependencies are installed. PDF/RAG mode also runs completely free and
+offline using local scikit-learn TF-IDF and cosine similarity — no API key
+and no internet access required after dependencies are installed.
 
 ## Folder structure
 
@@ -133,23 +133,44 @@ Render deploys directly from this repository (see `render.yaml`):
    # optional, if you have the Render CLI
    render deploy
    ```
-3. Add `OPENAI_API_KEY` as an **environment variable** (mark it as a secret) in the Render dashboard — this is required only for PDF-based RAG answers/embeddings.
-4. The build installs Python dependencies from `requirements.txt` (including `openai`). No PyTorch or `sentence-transformers` is installed, keeping the build small and avoiding out-of-memory on Render's free tier.
+3. The build installs Python dependencies from `requirements.txt`. No OpenAI,
+   PyTorch, or `sentence-transformers` is installed, keeping the build small and
+   avoiding out-of-memory on Render's free tier.
 
 ### Memory / plan note
 
-`text-embedding-3-small` embeddings are fetched from the OpenAI API in small
-batches, so no large model weights are loaded into memory. This avoids the
-out-of-memory crashes that a local PyTorch / `sentence-transformers` model
-caused on Render's free tier (512 MB). The built-in knowledge base works
-without any API key.
+PDF/RAG runs on local scikit-learn TF-IDF, so no large model weights or API
+calls are needed. This avoids the out-of-memory crashes that a local PyTorch /
+`sentence-transformers` model caused on Render's free tier (512 MB). The
+built-in knowledge base works without any API key.
 
-## LLM API key (required only for PDF/RAG mode)
 
-PDF/RAG answers use an LLM via the OpenAI API. Set `OPENAI_API_KEY` in your environment (PowerShell: `$env:OPENAI_API_KEY='sk-...'`) before running locally, or as a secret environment variable on Render. The default model is `gpt-4o-mini` (override with `LLM_MODEL`).
+## PDF Question Answering (completely free, no API key)
 
-The built-in knowledge base (TF-IDF mode) does **not** require any API key and works offline. Only PDF/RAG mode needs `OPENAI_API_KEY`.
+PDF/RAG answers use only the uploaded document and local scikit-learn TF-IDF:
 
+1. **Extract** text from the PDF (`pypdf`).
+2. **Chunk** the text into overlapping segments.
+3. **Vectorize** each chunk locally with `TfidfVectorizer` (no API call).
+4. **Retrieve** the top-k most similar chunks for your question using cosine
+   similarity.
+5. **Answer** extractively from the retrieved chunk text — no LLM, no paid API.
+
+Upload a PDF, choose the **Uploaded PDF** source, and ask a question. If the
+answer is not in the document, the app says so.
+
+
+### How it works under the hood
+
+- `utils/pdf_utils.py` extracts text and splits it into sentence-aware chunks
+  (default 500 chars with 50-char overlap).
+- `utils/rag.py` stores chunks + TF-IDF vectors in memory and retrieves the most
+  similar chunks per question, then returns the relevant chunk text as the
+  answer. No external model or paid API is involved.
+- The RAG index is in-memory per process and holds one active uploaded PDF at
+  a time. It is cleared on server restart (fine for demos; use a persistent
+  store for multi-user/production use). Run the web app with a single worker
+  so the in-memory index is shared with requests.
 
 ## Run the tests
 
@@ -158,51 +179,6 @@ With the virtual environment activated:
 ```powershell
 python -m unittest discover -s tests -v
 ```
-
-## PDF upload and RAG question answering
-
-The app can also answer questions about an uploaded PDF using
-Retrieval-Augmented Generation (RAG):
-
-1. **Extract** text from the PDF (`pypdf`).
-2. **Chunk** the text into overlapping segments.
-3. **Embed** each chunk using the OpenAI Embeddings API
-   (`text-embedding-3-small`), sent in small batches.
-4. **Retrieve** the top-k most similar chunks for your question using cosine
-   similarity.
-5. **Generate** an answer with an LLM using only the retrieved chunks as context.
-
-Upload a PDF, choose the **Uploaded PDF** source, and ask a question. If the
-answer is not in the document, the app says so.
-
-### LLM API key (required only for PDF/RAG mode)
-
-PDF/RAG answers use an LLM via the OpenAI API. Set the environment variable
-`OPENAI_API_KEY` to your OpenAI API key. The default model is `gpt-4o-mini`
-(override with `LLM_MODEL`).
-
-- **Local:** set it in your shell/terminal before running `python app.py` (PowerShell: `$env:OPENAI_API_KEY='sk-...'`).
-- **Render:** add `OPENAI_API_KEY` in the Render dashboard as an environment variable (mark it as a secret). Do not commit it to the repository.
-
-The built-in knowledge base (TF-IDF mode) does **not** require any API key and
-works offline. Only PDF/RAG mode needs `OPENAI_API_KEY`.
-
-Note: Embeddings now come from the OpenAI API (`text-embedding-3-small`), so
-PyTorch and `sentence-transformers` are no longer required. Keep the build
-light by installing only `requirements.txt`.
-
-### How it works under the hood
-
-- `utils/pdf_utils.py` extracts text and splits it into sentence-aware chunks
-  (default 800 chars with 100-char overlap).
-- `utils/rag.py` stores chunks + embeddings in memory and retrieves the most
-  similar chunks per question, then calls the LLM with that context. It
-  instructs the model to answer only from the context, or say the answer was
-  not found.
-- The RAG index is in-memory per process and holds one active uploaded PDF at
-  a time. It is cleared on server restart (fine for demos; use a persistent
-  store for multi-user/production use). Run the web app with a single worker
-  so the in-memory index is shared with requests.
 
 ## How to add or edit knowledge notes
 
@@ -225,6 +201,6 @@ Restart `python app.py` after changing the knowledge base so Flask reloads it.
 - The RAG index is in-memory per process (one active PDF at a time) and is
   cleared on restart; it is not shared across workers or persistent.
 - PDF text extraction does not work on scanned/image-only PDFs (no text layer).
-- PDF/RAG answers require `OPENAI_API_KEY`; the knowledge base works without it.
+- PDF/RAG answers run locally with no API key; the knowledge base works without it.
 - Some knowledge notes are marked as drafts and carry a warning.
 - Roadmaps and career guidance are general suggestions, not personalized plans.
