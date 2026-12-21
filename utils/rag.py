@@ -134,19 +134,32 @@ class RagIndex:
         self.similarity_threshold = similarity_threshold
         self.max_chunks = max_chunks
         self.chunks: List[str] = []
+        self.chunk_pages: List[int] = []
         self.embeddings: Optional[np.ndarray] = None
         self.document_name: Optional[str] = None
 
     def clear(self) -> None:
         """Remove all stored chunks and vectors."""
         self.chunks = []
+        self.chunk_pages = []
         self.embeddings = None
         self.document_name = None
 
     def add_document(
-        self, text: str, document_name: str = "", max_chars: int = MAX_DOCUMENT_CHARS
+        self,
+        text_or_chunks: Any,
+        document_name: str = "",
+        max_chars: int = MAX_DOCUMENT_CHARS,
     ) -> int:
-        """Add a document's text to the index, returning the chunk count.
+        """Add a document's text or page-aware chunks to the index.
+
+        Args:
+            text_or_chunks: Either a plain text string (backward compatible,
+                all chunks tagged with page 1) or a list of dicts with
+                ``{"text": str, "page": int}`` keys (page-aware chunks).
+            document_name: Name of the document being indexed.
+            max_chars: Maximum document characters to index (only enforced
+                when a plain text string is passed).
 
         Raises:
             RagError: If the text is empty, too large, or vectorization fails.
@@ -154,29 +167,46 @@ class RagIndex:
         """
         from utils.pdf_utils import chunk_text
 
-        # Bound the document size before chunking/vectorization.
-        if not text or not text.strip():
-            raise RagError("The PDF contains no text to index.")
-        if len(text) > max_chars:
-            raise RagError(
-                f"The PDF is too large to index ({len(text)} characters). "
-                f"Please upload a shorter document (max {max_chars} characters)."
-            )
+        # Normalize input into a list of {"text": str, "page": int} dicts.
+        if isinstance(text_or_chunks, str):
+            # Backward compatibility: plain text, all chunks page 1.
+            text = text_or_chunks
+            if not text or not text.strip():
+                raise RagError("The PDF contains no text to index.")
+            if len(text) > max_chars:
+                raise RagError(
+                    f"The PDF is too large to index ({len(text)} characters). "
+                    f"Please upload a shorter document (max {max_chars} characters)."
+                )
+            try:
+                plain_chunks = chunk_text(text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP)
+            except Exception as exc:
+                raise RagError(f"Failed to chunk the document: {exc}") from exc
+            chunk_data: List[Dict[str, Any]] = [
+                {"text": c, "page": 1} for c in plain_chunks
+            ]
+        else:
+            # Page-aware chunks: list of {"text": ..., "page": ...} dicts.
+            chunk_data = [
+                {"text": c.get("text", ""), "page": int(c.get("page", 1))}
+                for c in text_or_chunks
+                if c.get("text", "").strip()
+            ]
+            if not chunk_data:
+                raise RagError("The PDF contains no text to index.")
 
-        try:
-            chunks = chunk_text(text, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP)
-        except Exception as exc:
-            raise RagError(f"Failed to chunk the document: {exc}") from exc
-
-        if not chunks:
+        if not chunk_data:
             raise RagError("The PDF contains no text to index.")
 
         # Cap the number of chunks to keep the vector matrix small.
-        if len(chunks) > self.max_chunks:
-            chunks = chunks[: self.max_chunks]
+        if len(chunk_data) > self.max_chunks:
+            chunk_data = chunk_data[: self.max_chunks]
+
+        chunk_texts = [c["text"] for c in chunk_data]
+        chunk_pages = [c["page"] for c in chunk_data]
 
         try:
-            embeddings = np.asarray(self._embedder(chunks), dtype=float)
+            embeddings = np.asarray(self._embedder(chunk_texts), dtype=float)
         except MemoryError as exc:
             raise RagError(
                 "Out of memory while vectorizing the document. "
@@ -185,18 +215,19 @@ class RagIndex:
         except Exception as exc:
             raise RagError(f"Failed to vectorize the document: {exc}") from exc
 
-        if embeddings.ndim != 2 or embeddings.shape[0] != len(chunks):
+        if embeddings.ndim != 2 or embeddings.shape[0] != len(chunk_texts):
             raise RagError("Vectorizer returned an unexpected shape.")
 
-        self.chunks = chunks
+        self.chunks = chunk_texts
+        self.chunk_pages = chunk_pages
         self.embeddings = embeddings
         self.document_name = document_name or "uploaded document"
-        return len(chunks)
+        return len(chunk_texts)
 
     def retrieve(
         self, question: str, top_k: Optional[int] = None
-    ) -> List[Tuple[str, float]]:
-        """Return the top-k (chunk, similarity) pairs for a question."""
+    ) -> List[Tuple[str, float, int]]:
+        """Return the top-k (chunk, similarity, page_number) triples for a question."""
         if self.embeddings is None or not self.chunks:
             return []
 
@@ -214,9 +245,15 @@ class RagIndex:
         # Vectors are normalized, so dot product equals cosine similarity.
         similarities = self.embeddings @ query_vec
         order = np.argsort(-similarities)[:k]
-        results: List[Tuple[str, float]] = []
+        results: List[Tuple[str, float, int]] = []
         for idx in order:
-            results.append((self.chunks[int(idx)], float(similarities[int(idx)])))
+            results.append(
+                (
+                    self.chunks[int(idx)],
+                    float(similarities[int(idx)]),
+                    self.chunk_pages[int(idx)],
+                )
+            )
         return results
 
     def answer(
@@ -227,7 +264,7 @@ class RagIndex:
         Returns a dict with:
             - match_found: bool
             - answer: str  (the relevant chunk text, verbatim)
-            - sources: list of {"chunk_index", "similarity"} dicts
+            - sources: list of {"chunk_index", "page", "similarity", "text"} dicts
             - error: str | None
 
         No external LLM or paid API is called; the answer is drawn directly
@@ -256,8 +293,8 @@ class RagIndex:
 
         # Filter out chunks below the relevance threshold.
         relevant = [
-            (text, score)
-            for text, score in retrieved
+            (text, score, page)
+            for text, score, page in retrieved
             if score >= self.similarity_threshold
         ]
 
@@ -273,8 +310,8 @@ class RagIndex:
             }
 
         context = "\n\n".join(
-            f"[Chunk {i + 1} (relevance {score:.2f})]\n{text}"
-            for i, (text, score) in enumerate(relevant)
+            f"[Chunk {i + 1} (page {page}, relevance {score:.2f})]\n{text}"
+            for i, (text, score, page) in enumerate(relevant)
         )
 
         try:
@@ -284,8 +321,13 @@ class RagIndex:
                 "match_found": True,
                 "answer": f"Could not generate an answer: {exc}",
                 "sources": [
-                    {"chunk_index": i + 1, "similarity": round(score, 4)}
-                    for i, (_, score) in enumerate(relevant)
+                    {
+                        "chunk_index": i + 1,
+                        "page": page,
+                        "similarity": round(score, 4),
+                        "text": text,
+                    }
+                    for i, (text, score, page) in enumerate(relevant)
                 ],
                 "error": str(exc),
             }
@@ -294,8 +336,13 @@ class RagIndex:
             "match_found": True,
             "answer": answer_text,
             "sources": [
-                {"chunk_index": i + 1, "similarity": round(score, 4)}
-                for i, (_, score) in enumerate(relevant)
+                {
+                    "chunk_index": i + 1,
+                    "page": page,
+                    "similarity": round(score, 4),
+                    "text": text,
+                }
+                for i, (text, score, page) in enumerate(relevant)
             ],
             "error": None,
         }

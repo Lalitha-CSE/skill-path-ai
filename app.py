@@ -23,10 +23,12 @@ from utils.knowledge_agent import KnowledgeAgent
 from utils.pdf_utils import (
     MAX_PDF_SIZE,
     PdfExtractionError,
+    chunk_text_with_pages,
+    extract_pages_from_pdf,
     extract_text_from_pdf,
     is_pdf_file,
 )
-from utils.rag import RagError, RagIndex, ensure_embedding_model_loaded
+from utils.rag import CHUNK_OVERLAP, CHUNK_SIZE, RagError, RagIndex, ensure_embedding_model_loaded
 
 # --------------------------------------------------------------------------- #
 # Application setup
@@ -199,7 +201,7 @@ def upload_pdf() -> Any:
         return _json_error("Only PDF files are supported.", 400)
 
     try:
-        text = extract_text_from_pdf(data)
+        pages = extract_pages_from_pdf(data)
     except PdfExtractionError as exc:
         return _json_error(str(exc), 400)
     except MemoryError as exc:
@@ -212,13 +214,17 @@ def upload_pdf() -> Any:
         return _json_error("Could not process the PDF file.", 500,
                            exception_type=exc_type)
 
-    logger.info("Extracted %d characters from PDF", len(text))
+    total_chars = sum(len(p.get("text", "")) for p in pages)
+    logger.info("Extracted %d pages, %d characters from PDF", len(pages), total_chars)
+
+    # Chunk each page's text and tag chunks with their source page number.
+    page_chunks = chunk_text_with_pages(pages, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP)
 
     # Build a fresh index for this upload so the TF-IDF vectorizer is fitted
     # only on this PDF's chunks. Previous uploads never affect the new index.
     new_index = RagIndex()
     try:
-        chunk_count = new_index.add_document(text, document_name=filename)
+        chunk_count = new_index.add_document(page_chunks, document_name=filename)
     except RagError as exc:
         return _json_error(str(exc), 400)
     except MemoryError as exc:
@@ -243,6 +249,7 @@ def upload_pdf() -> Any:
             "answer": f"PDF '{filename}' processed successfully.",
             "document": filename,
             "chunks": chunk_count,
+            "pages": len(pages),
             "error": None,
         }
     ), 200

@@ -60,6 +60,65 @@ def _make_pdf(text: str) -> bytes:
     return bytes(pdf)
 
 
+def _make_multi_page_pdf(pages_text: list) -> bytes:
+    """Build a multi-page PDF, one text string per page."""
+    num_pages = len(pages_text)
+    obj_strings = {}
+
+    # Object 1: Catalog
+    obj_strings[1] = "<< /Type /Catalog /Pages 2 0 R >>"
+
+    page_kids = []
+    for i in range(num_pages):
+        page_obj_num = 3 + i * 3
+        content_obj_num = 4 + i * 3
+        font_obj_num = 5 + i * 3
+
+        safe = (
+            pages_text[i]
+            .replace("\\", "\\\\")
+            .replace("(", "\\(")
+            .replace(")", "\\)")
+        )
+        content = f"BT /F{font_obj_num} 12 Tf 72 720 Td ({safe}) Tj ET"
+
+        obj_strings[page_obj_num] = (
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            f"/Resources << /Font << /F{font_obj_num} {font_obj_num} 0 R >> >> "
+            f"/Contents {content_obj_num} 0 R >>"
+        )
+        obj_strings[content_obj_num] = (
+            f"<< /Length {len(content)} >>\nstream\n{content}\nendstream"
+        )
+        obj_strings[font_obj_num] = (
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+        )
+        page_kids.append(f"{page_obj_num} 0 R")
+
+    # Object 2: Pages
+    obj_strings[2] = (
+        f"<< /Type /Pages /Kids [{' '.join(page_kids)}] /Count {num_pages} >>"
+    )
+
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    max_obj = 2 + num_pages * 3
+
+    for obj_num in range(1, max_obj + 1):
+        offsets.append(len(pdf))
+        pdf += f"{obj_num} 0 obj\n{obj_strings[obj_num]}\nendobj\n".encode()
+
+    xref_pos = len(pdf)
+    pdf += f"xref\n0 {max_obj + 1}\n".encode()
+    pdf += b"0000000000 65535 f \n"
+    for off in offsets:
+        pdf += f"{off:010d} 00000 n \n".encode()
+    pdf += (
+        f"trailer\n<< /Size {max_obj + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n"
+    ).encode()
+    return bytes(pdf)
+
+
 class PdfUtilsTests(unittest.TestCase):
     """Tests for PDF extraction and chunking."""
 
@@ -191,7 +250,7 @@ class PdfRagApiTests(unittest.TestCase):
     def test_upload_pdf_rejects_too_many_pages(self):
         """PDF with more than MAX_PDF_PAGES is rejected with JSON 400."""
         from unittest import mock
-        with mock.patch("app.extract_text_from_pdf") as mock_extract:
+        with mock.patch("app.extract_pages_from_pdf") as mock_extract:
             mock_extract.side_effect = PdfExtractionError(
                 "The PDF has 100 pages but only the first 40 can be processed."
             )
@@ -353,6 +412,120 @@ class PdfRagApiTests(unittest.TestCase):
         )
         self.assertEqual(resp.status_code, 200)
 
+    def test_pdf_upload_reports_page_count(self):
+        """Upload response includes the number of pages extracted."""
+        pdf_bytes = _make_multi_page_pdf(
+            ["Page one content about machine learning.", "Page two content about data science."]
+        )
+        resp = self._upload(pdf_bytes, filename="multi.pdf")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertEqual(data["pages"], 2)
+        self.assertGreater(data["chunks"], 0)
+
+    def test_pdf_sources_include_page_numbers(self):
+        """Retrieved sources include the correct page number for each chunk."""
+        pdf_bytes = _make_multi_page_pdf(
+            ["Alpha beta gamma on page one.", "Delta epsilon zeta on page two."]
+        )
+        self._upload(pdf_bytes, filename="multi.pdf")
+
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "delta epsilon"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertIsInstance(data["sources"], list)
+        self.assertGreater(len(data["sources"]), 0)
+        # Every source should have a page number and source text.
+        for s in data["sources"]:
+            self.assertIn("page", s)
+            self.assertIn("text", s)
+            self.assertIsInstance(s["page"], int)
+            self.assertGreaterEqual(s["page"], 1)
+            self.assertIsInstance(s["text"], str)
+            self.assertGreater(len(s["text"]), 0)
+        # The source for "delta epsilon" should be from page 2.
+        page_2_sources = [s for s in data["sources"] if s["page"] == 2]
+        self.assertGreater(len(page_2_sources), 0)
+
+    def test_source_text_belongs_to_correct_page(self):
+        """Source text returned matches the text on the reported page."""
+        pdf_bytes = _make_multi_page_pdf(
+            ["Page alpha content unique word AARDVARK.", "Page beta content unique word ZEBRA."]
+        )
+        self._upload(pdf_bytes, filename="pages.pdf")
+
+        # Ask about ZEBRA -> should come from page 2.
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "ZEBRA"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertEqual(data["sources"][0]["page"], 2)
+        self.assertIn("ZEBRA", data["sources"][0]["text"])
+
+        # Ask about AARDVARK -> should come from page 1.
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "AARDVARK"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertEqual(data["sources"][0]["page"], 1)
+        self.assertIn("AARDVARK", data["sources"][0]["text"])
+
+    def test_repeated_uploads_page_data_isolation(self):
+        """Page data from PDF A must not mix with PDF B after re-upload."""
+        pdf_a = _make_multi_page_pdf(
+            ["Page A1: machine learning content.", "Page A2: more ML content."]
+        )
+        pdf_b = _make_multi_page_pdf(
+            ["Page B1: data science content.", "Page B2: more DS content."]
+        )
+
+        # Upload PDF A
+        resp_a = self._upload(pdf_a, filename="doc_a.pdf")
+        self.assertEqual(resp_a.status_code, 200)
+        self.assertEqual(resp_a.get_json()["pages"], 2)
+
+        # Upload PDF B (replaces A)
+        resp_b = self._upload(pdf_b, filename="doc_b.pdf")
+        self.assertEqual(resp_b.status_code, 200)
+        self.assertEqual(resp_b.get_json()["pages"], 2)
+        self.assertEqual(resp_b.get_json()["document"], "doc_b.pdf")
+
+        # Ask about data science -> should only find page content from B.
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "data science"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        for s in data["sources"]:
+            self.assertIn("data science", (s["text"] or "").lower())
+            self.assertNotIn("machine learning", (s["text"] or "").lower())
+
+        # Ask about machine learning -> should NOT find A's content (replaced by B).
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "machine learning"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data_after = resp.get_json()
+        self.assertFalse(data_after["match_found"])
+
 
 class TfidfRetrievalTests(unittest.TestCase):
     """Tests for local TF-IDF retrieval and extractive PDF Q&A."""
@@ -378,8 +551,9 @@ class TfidfRetrievalTests(unittest.TestCase):
         )
         results = self.index.retrieve("overfitting generalization", top_k=1)
         self.assertEqual(len(results), 1)
-        chunk, score = results[0]
+        chunk, score, page = results[0]
         self.assertIn("overfitting", chunk.lower())
+        self.assertEqual(page, 1)
         self.assertGreaterEqual(score, 0.0)
         self.assertLessEqual(score, 1.0)
 
@@ -408,7 +582,7 @@ class TfidfRetrievalTests(unittest.TestCase):
     def test_cosine_similarity_in_unit_range(self):
         self.index.add_document("Alpha beta gamma delta epsilon.")
         results = self.index.retrieve("alpha beta", top_k=1)
-        _, score = results[0]
+        _, score, _page = results[0]
         self.assertGreaterEqual(score, 0.0)
         self.assertLessEqual(score, 1.0)
 

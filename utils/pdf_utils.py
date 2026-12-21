@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import re
-from typing import List
+from typing import Any, Dict, List
 
 try:
     from pypdf import PdfReader
@@ -82,6 +82,83 @@ def extract_text_from_pdf(file_bytes: bytes, max_pages: int = MAX_PDF_PAGES) -> 
             "No text could be extracted from this PDF. It may be a scanned image."
         )
     return full_text
+
+
+def extract_pages_from_pdf(
+    file_bytes: bytes, max_pages: int = MAX_PDF_PAGES
+) -> List[Dict[str, Any]]:
+    """Extract text from a PDF page by page.
+
+    Returns a list of dicts, each with ``page`` (1-based page number) and
+    ``text`` (extracted text for that page). Only pages with extractable text
+    are included.
+
+    Only the first ``max_pages`` pages are extracted so very large PDFs do
+    not exhaust memory.
+
+    Raises:
+        PdfExtractionError: If the PDF is unreadable, encrypted, has too many
+            pages, or contains no extractable text.
+    """
+    if PdfReader is None:
+        raise PdfExtractionError("PDF extraction library (pypdf) is not installed.")
+
+    try:
+        reader = PdfReader(io.BytesIO(file_bytes))
+    except Exception as exc:
+        raise PdfExtractionError(f"Could not open PDF: {exc}") from exc
+
+    if getattr(reader, "is_encrypted", False):
+        raise PdfExtractionError("The PDF is encrypted and cannot be read.")
+
+    total_pages = len(reader.pages)
+    if total_pages > max_pages:
+        raise PdfExtractionError(
+            f"The PDF has {total_pages} pages but only the first "
+            f"{max_pages} can be processed. Please upload a shorter document."
+        )
+
+    result: List[Dict[str, Any]] = []
+    for index, page in enumerate(reader.pages, start=1):
+        try:
+            text = page.extract_text() or ""
+        except Exception:
+            text = ""
+        if text and text.strip():
+            result.append({"page": index, "text": text.strip()})
+
+    if not result:
+        raise PdfExtractionError(
+            "No text could be extracted from this PDF. It may be a scanned image."
+        )
+    return result
+
+
+def chunk_text_with_pages(
+    pages: List[Dict[str, Any]],
+    chunk_size: int = 500,
+    overlap: int = 50,
+) -> List[Dict[str, Any]]:
+    """Split page-aware text into overlapping chunks, tagging each with its page.
+
+    Each input dict must have ``page`` (int) and ``text`` (str) keys. Each
+    output dict has ``text`` (the chunk text) and ``page`` (the source page
+    number).
+
+    Sentences are grouped so chunks do not cut mid-sentence where possible,
+    with a small amount of overlap between consecutive chunks.
+    """
+    if not pages:
+        return []
+
+    result: List[Dict[str, Any]] = []
+    for page_info in pages:
+        page_num = page_info.get("page", 1)
+        page_text = page_info.get("text", "")
+        page_chunks = chunk_text(page_text, chunk_size=chunk_size, overlap=overlap)
+        for chunk_text_value in page_chunks:
+            result.append({"text": chunk_text_value, "page": page_num})
+    return result
 
 
 def _split_sentences(text: str) -> List[str]:

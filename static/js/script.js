@@ -236,13 +236,26 @@
     resultTopic.textContent = note.topic || "Unknown topic";
     resultAnswer.textContent = data.answer || "";
 
-    // Show PDF chunk sources when present (numeric data only, safe text).
+    // Show PDF chunk sources when present (page number, relevance, source text).
     if (data.sources && data.sources.length) {
       const parts = data.sources.map(function (s) {
         const pct = Math.round((s.similarity || 0) * 100);
-        return "Chunk " + s.chunk_index + " (relevance " + pct + "%)";
+        const page = s.page !== undefined ? "page " + s.page : "";
+        const text = s.text || "";
+        const snippet = text.length > 120 ? text.slice(0, 120) + "…" : text;
+        return (
+          "Chunk " +
+          s.chunk_index +
+          " (" +
+          page +
+          ", relevance " +
+          pct +
+          "%): \"" +
+          snippet +
+          "\""
+        );
       });
-      resultSources.textContent = "Sources: " + parts.join(", ");
+      resultSources.textContent = "Sources: " + parts.join(" | ");
       resultSources.classList.remove("hidden");
     } else {
       resultSources.textContent = "";
