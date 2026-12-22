@@ -40,6 +40,14 @@
   const summarySummary = document.getElementById("summary-pdf-summary");
   const downloadButton = document.getElementById("download-summary-button");
 
+  const searchInput = document.getElementById("search-pdf-input");
+  const searchButton = document.getElementById("search-pdf-button");
+  const searchError = document.getElementById("search-pdf-error");
+  const searchResults = document.getElementById("search-pdf-results");
+  const searchResultsTopic = document.getElementById("search-pdf-result-topic");
+  const searchCountPill = document.getElementById("search-pdf-count-pill");
+  const searchResultsList = document.getElementById("search-pdf-list");
+
   let lastSummary = null; // { document, summary, points }
 
   // Character counter
@@ -189,10 +197,12 @@
       pdfStatus.style.color = "var(--success)";
       sourcePdf.disabled = false;
       summarizeButton.disabled = false;
+      searchButton.disabled = false;
       setSource("pdf");
     } catch (err) {
       uploadedPdf = null;
       summarizeButton.disabled = true;
+      searchButton.disabled = true;
       const msg = isNetworkError(err)
         ? "Network error while uploading. The server may have run out of memory while loading the embedding model. Try clicking 'Uploaded PDF' to initialize, then upload again."
         : err.message || "Upload failed.";
@@ -256,6 +266,25 @@
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  });
+
+  searchButton.addEventListener("click", function () {
+    const query = (searchInput.value || "").trim();
+    if (!query) {
+      searchError.textContent = "Please enter a search term.";
+      searchError.style.display = "block";
+      searchInput.focus();
+      return;
+    }
+    searchPdf(query);
+  });
+
+  searchInput.addEventListener("input", function () {
+    searchError.style.display = "none";
+    searchError.textContent = "";
+    if ((searchInput.value || "").trim()) {
+      hideSearchResults();
+    }
   });
   }
 
@@ -432,6 +461,95 @@
     const div = document.createElement("div");
     div.textContent = text;
     return div.innerHTML;
+  }
+
+  async function searchPdf(query) {
+    hideSearchResults();
+    searchError.style.display = "none";
+    searchError.textContent = "";
+    showLoader(true, "Searching the uploaded document...");
+
+    try {
+      const response = await fetch("/api/search-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: query }),
+      });
+
+      let data;
+      try {
+        data = await response.json();
+      } catch (parseErr) {
+        throw new Error("Server returned an invalid response.");
+      }
+
+      showLoader(false);
+
+      if (!response.ok) {
+        if (data && data.error) {
+          searchError.textContent = data.error;
+        } else {
+          searchError.textContent = "Server error (status " + response.status + ").";
+        }
+        searchError.style.display = "block";
+        return;
+      }
+
+      renderSearchResults(data);
+    } catch (err) {
+      showLoader(false);
+      searchError.textContent =
+        isNetworkError(err)
+          ? "Unable to reach the server. Make sure Flask is running."
+          : err.message || "Search failed.";
+      searchError.style.display = "block";
+      console.error("[Skill Path AI] Search error:", err);
+    }
+  }
+
+  function hideSearchResults() {
+    searchResults.classList.add("hidden");
+    searchError.classList.add("hidden");
+    searchError.textContent = "";
+    searchResultsList.innerHTML = "";
+    searchCountPill.textContent = "Results: —";
+  }
+
+  function renderSearchResults(data) {
+    hideSearchResults();
+
+    if (data.error) {
+      searchError.textContent = data.error || "Unable to search the PDF.";
+      searchError.style.display = "block";
+      return;
+    }
+
+    const matches = data.matches || [];
+    const count = data.count !== undefined ? data.count : 0;
+    searchCountPill.textContent = "Results: " + count;
+    searchResultsTopic.textContent = data.document
+      ? "Search Results — " + data.document
+      : "Search Results";
+
+    if (matches.length === 0) {
+      searchError.textContent = "No results found for \"" + escapeHtml(data.query || "") + "\".";
+      searchError.style.display = "block";
+      return;
+    }
+
+    const items = matches.map(function (m) {
+      var page = m.page !== undefined ? " (page " + m.page + ")" : "";
+      return (
+        "<div class=\"search-result-item\">" +
+        "<strong>" + escapeHtml(m.snippet || "") + "</strong>" +
+        "<span>" + page + "</span>" +
+        "</div>"
+      );
+    }).join("");
+    searchResultsList.innerHTML = items;
+
+    searchResults.classList.remove("hidden");
+    input.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   async function handleSubmit(event) {

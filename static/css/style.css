@@ -539,6 +539,34 @@ a:hover {
   margin-top: 12px;
 }
 
+/* PDF search section */
+.pdf-search {
+  margin-top: 18px;
+}
+
+.pdf-search .input-group {
+  margin-bottom: 10px;
+}
+
+.search-result-item {
+  margin-bottom: 10px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: var(--navy-soft);
+  border: 1px solid var(--card-border);
+}
+
+.search-result-item strong {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.search-result-item span {
+  color: var(--text-muted);
+  font-size: 0.9em;
+  margin-left: 4px;
+}
+
 /* Learning paths */
 .paths-section {
   padding: 40px 0 70px;

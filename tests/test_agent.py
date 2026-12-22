@@ -715,6 +715,145 @@ class PdfRagApiTests(unittest.TestCase):
             self.assertIn(p["text"], download_text)
             self.assertIn("page", str(p))
 
+    def test_search_pdf_returns_matches_with_pages(self):
+        """Search returns matching snippets with correct page numbers."""
+        pdf_bytes = _make_multi_page_pdf(
+            [
+                "Overfitting occurs when a model memorizes training data noise. "
+                "Cross-validation estimates generalization error reliably.",
+                "Regularization penalizes large weights to reduce model complexity. "
+                "Dropout randomly zeros neurons during training.",
+            ]
+        )
+        self._upload(pdf_bytes, filename="search_test.pdf")
+
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "regularization"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertIsInstance(data["matches"], list)
+        self.assertGreater(data["count"], 0)
+        self.assertEqual(data["query"], "regularization")
+        # Every match should have a snippet and page number.
+        for m in data["matches"]:
+            self.assertIn("snippet", m)
+            self.assertIn("page", m)
+            self.assertIsInstance(m["snippet"], str)
+            self.assertGreater(len(m["snippet"]), 0)
+            self.assertIsInstance(m["page"], int)
+            self.assertIn(m["page"], [1, 2])
+        # The match for "regularization" should be on page 2.
+        page_2_matches = [m for m in data["matches"] if m["page"] == 2]
+        self.assertGreater(len(page_2_matches), 0)
+        self.assertIn("regularization", page_2_matches[0]["snippet"].lower())
+
+    def test_search_pdf_case_insensitive(self):
+        """Search is case-insensitive."""
+        pdf_bytes = _make_pdf("Machine Learning models learn patterns from data.")
+        self._upload(pdf_bytes, filename="case_test.pdf")
+
+        resp_lower = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "machine learning"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_lower.status_code, 200)
+        data_lower = resp_lower.get_json()
+        self.assertGreater(data_lower["count"], 0)
+
+        resp_upper = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "MACHINE LEARNING"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp_upper.status_code, 200)
+        data_upper = resp_upper.get_json()
+        self.assertEqual(data_lower["count"], data_upper["count"])
+
+    def test_search_pdf_empty_query_rejected(self):
+        """Empty search query returns HTTP 400."""
+        pdf_bytes = _make_pdf("Hello world test document.")
+        self._upload(pdf_bytes, filename="empty_query.pdf")
+
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": ""}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        data = resp.get_json()
+        self.assertIn("error", data)
+
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "   "}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_search_pdf_no_results(self):
+        """Search with no matches returns empty results and count 0."""
+        pdf_bytes = _make_pdf("Alpha beta gamma delta epsilon.")
+        self._upload(pdf_bytes, filename="no_match.pdf")
+
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "zzz qqq xxx"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertEqual(data["count"], 0)
+        self.assertEqual(data["matches"], [])
+        self.assertEqual(data["query"], "zzz qqq xxx")
+
+    def test_search_pdf_without_upload_returns_409(self):
+        """Search with no PDF uploaded returns 409."""
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "machine learning"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+        data = resp.get_json()
+        self.assertIn("error", data)
+        self.assertIn("upload", (data.get("error") or "").lower())
+
+    def test_search_pdf_reuses_uploaded_data(self):
+        """Search works on already-uploaded PDF without re-uploading."""
+        pdf_bytes = _make_multi_page_pdf(
+            [
+                "Page one: unique search term ALPHASEARCH.",
+                "Page two: unique search term BETASEARCH.",
+            ]
+        )
+        self._upload(pdf_bytes, filename="reuse_test.pdf")
+
+        # Search for term on page 1
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "ALPHASEARCH"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertGreater(data["count"], 0)
+        self.assertTrue(any("ALPHASEARCH" in m["snippet"] for m in data["matches"]))
+
+        # Search for term on page 2
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "BETASEARCH"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertGreater(data["count"], 0)
+        self.assertTrue(any("BETASEARCH" in m["snippet"] for m in data["matches"]))
+
 
 class TfidfRetrievalTests(unittest.TestCase):
     """Tests for local TF-IDF retrieval and extractive PDF Q&A."""

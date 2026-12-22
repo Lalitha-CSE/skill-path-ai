@@ -469,3 +469,79 @@ class RagIndex:
             "points": points,
             "error": None,
         }
+
+    def search(
+        self, query: str, max_results: int = 10
+    ) -> Dict[str, Any]:
+        """Search the indexed PDF text for a query string (case-insensitive).
+
+        Returns matching snippets with their source page numbers. Reuses the
+        already-indexed chunks — no re-upload or re-processing required.
+
+        Args:
+            query: The search term to look for.
+            max_results: Maximum number of matches to return.
+
+        Returns:
+            A dict with:
+                - matches: list of {"snippet": str, "page": int} dicts
+                - query: str  (the normalized search query)
+                - count: int  (number of matches returned)
+                - error: str | None
+        """
+        if self.embeddings is None or not self.chunks:
+            return {
+                "matches": [],
+                "query": query or "",
+                "count": 0,
+                "error": (
+                    "No PDF has been uploaded yet. Please upload a PDF first."
+                ),
+            }
+
+        if not query or not query.strip():
+            return {
+                "matches": [],
+                "query": query or "",
+                "count": 0,
+                "error": "Please enter a search term.",
+            }
+
+        query_lower = query.strip().lower()
+        snippet_radius = 80
+
+        matches: List[Dict[str, Any]] = []
+        for chunk_index, (chunk_text, page) in enumerate(
+            zip(self.chunks, self.chunk_pages)
+        ):
+            chunk_lower = chunk_text.lower()
+            start = 0
+            while True:
+                pos = chunk_lower.find(query_lower, start)
+                if pos == -1:
+                    break
+                snippet_start = max(0, pos - snippet_radius)
+                snippet_end = min(len(chunk_text), pos + len(query) + snippet_radius)
+                snippet = chunk_text[snippet_start:snippet_end]
+                if snippet_start > 0:
+                    snippet = "…" + snippet
+                if snippet_end < len(chunk_text):
+                    snippet = snippet + "…"
+                matches.append(
+                    {
+                        "snippet": snippet,
+                        "page": page,
+                    }
+                )
+                start = pos + len(query_lower)
+                if len(matches) >= max_results:
+                    break
+            if len(matches) >= max_results:
+                break
+
+        return {
+            "matches": matches,
+            "query": query.strip(),
+            "count": len(matches),
+            "error": None,
+        }

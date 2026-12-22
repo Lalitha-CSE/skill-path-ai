@@ -377,6 +377,61 @@ def summary_pdf() -> Any:
     ), status
 
 
+@app.route("/api/search-pdf", methods=["POST"])
+def search_pdf() -> Any:
+    """Search the uploaded PDF for a query string (case-insensitive).
+
+    Returns matching text snippets with source page numbers.
+    Requires a PDF to have been uploaded first.
+    """
+    if rag_index.embeddings is None or not rag_index.chunks:
+        return _json_error(
+            "No PDF has been uploaded yet. Please upload a PDF first.", 409
+        )
+
+    if not request.is_json:
+        return _json_error("Request must be JSON.", 415)
+
+    payload: Dict[str, Any] = request.get_json(silent=True) or {}
+    query = payload.get("query", "")
+
+    if not isinstance(query, str):
+        return _json_error("Query must be a string.", 400)
+
+    query = query.strip()
+    if not query:
+        return _json_error("Please enter a search term.", 400)
+
+    if len(query) > MAX_QUESTION_LENGTH:
+        return _json_error(
+            f"Query is too long (maximum {MAX_QUESTION_LENGTH} characters).", 400
+        )
+
+    try:
+        result = rag_index.search(query)
+    except RagError as exc:
+        return _json_error(str(exc), 500)
+    except MemoryError as exc:
+        _log_exception("PDF search", exc)
+        return _json_error(
+            "Out of memory while searching. Try a smaller query or PDF.", 500
+        )
+    except Exception as exc:
+        exc_type = _log_exception("PDF search", exc)
+        return _json_error("Could not search the PDF document.", 500,
+                           exception_type=exc_type)
+
+    return jsonify(
+        {
+            "matches": result.get("matches", []),
+            "query": result.get("query", query),
+            "count": result.get("count", 0),
+            "document": rag_index.document_name or "uploaded PDF",
+            "error": result.get("error"),
+        }
+    ), 200
+
+
 @app.errorhandler(404)
 def not_found(error: Any) -> Any:
     """Friendly 404 handler."""

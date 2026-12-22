@@ -127,6 +127,30 @@
               Download Summary (.txt)
             </button>
           </div>
+
+          <div class="pdf-search" id="pdf-search">
+            <div class="input-group">
+              <input
+                type="text"
+                id="search-pdf-input"
+                name="search-pdf"
+                placeholder="Search inside the uploaded PDF..."
+                maxlength="1000"
+                autocomplete="off"
+              >
+              <button type="button" id="search-pdf-button" class="btn btn-primary search-btn" disabled>
+                Search
+              </button>
+            </div>
+            <div id="search-pdf-error" class="error-message hidden" role="alert"></div>
+            <div id="search-pdf-results" class="result-card hidden">
+              <h3 id="search-pdf-result-topic" class="result-topic">Search Results</h3>
+              <div class="result-meta">
+                <span class="pill score-pill" id="search-pdf-count-pill">Results: —</span>
+              </div>
+              <div id="search-pdf-list" class="result-answer"></div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
