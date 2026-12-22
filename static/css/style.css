@@ -535,6 +535,10 @@ a:hover {
   margin-left: 4px;
 }
 
+.download-btn {
+  margin-top: 12px;
+}
+
 /* Learning paths */
 .paths-section {
   padding: 40px 0 70px;

@@ -643,6 +643,78 @@ class PdfRagApiTests(unittest.TestCase):
         self.assertTrue(any("BBBBB" in p["text"] for p in data_b["points"]))
         self.assertFalse(any("AAAAA" in p["text"] for p in data_b["points"]))
 
+    def test_summary_pdf_returns_download_fields(self):
+        """Summarize response includes all fields needed to build a download file."""
+        pdf_bytes = _make_multi_page_pdf(
+            [
+                "Overfitting occurs when a model memorizes training data noise. "
+                "Cross-validation estimates generalization error reliably.",
+                "Regularization penalizes large weights to reduce model complexity. "
+                "Dropout randomly zeros neurons during training.",
+            ]
+        )
+        self._upload(pdf_bytes, filename="summary.pdf")
+
+        resp = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 4}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertIsNone(data["error"])
+        self.assertIsInstance(data["document"], str)
+        self.assertGreater(len(data["document"]), 0)
+        self.assertIsInstance(data["summary"], str)
+        self.assertGreater(len(data["summary"]), 0)
+        self.assertIsInstance(data["points"], list)
+        self.assertGreater(len(data["points"]), 0)
+        # Every point must carry the fields needed for download: text + page.
+        for p in data["points"]:
+            self.assertIn("text", p)
+            self.assertIn("page", p)
+            self.assertIn("score", p)
+            self.assertIsInstance(p["text"], str)
+            self.assertGreater(len(p["text"]), 0)
+            self.assertIsInstance(p["page"], int)
+            self.assertGreaterEqual(p["page"], 1)
+            self.assertIsInstance(p["score"], (int, float))
+
+    def test_summary_pdf_download_data_structure(self):
+        """Points are structured with text and page for generating a .txt file."""
+        pdf_bytes = _make_multi_page_pdf(
+            [
+                "Alpha beta gamma delta epsilon zeta eta theta iota kappa.",
+                "Lambda mu nu xi omicron pi rho sigma tau upsilon.",
+            ]
+        )
+        self._upload(pdf_bytes, filename="download_test.pdf")
+
+        resp = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 3}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertIsInstance(data["points"], list)
+        # Build the same text a client would generate for download.
+        lines = ["PDF Summary - " + data["document"], "================================", ""]
+        for i, p in enumerate(data["points"]):
+            page = " (page " + str(p["page"]) + ")" if p.get("page") is not None else ""
+            lines.append(str(i + 1) + ". " + p["text"] + page)
+        lines.append("")
+        lines.append("Total points: " + str(len(data["points"])))
+        download_text = "\n".join(lines)
+        self.assertIn(data["document"], download_text)
+        self.assertGreater(len(download_text), 0)
+        # Verify every point's text appears in the generated download text.
+        for p in data["points"]:
+            self.assertIn(p["text"], download_text)
+            self.assertIn("page", str(p))
+
 
 class TfidfRetrievalTests(unittest.TestCase):
     """Tests for local TF-IDF retrieval and extractive PDF Q&A."""

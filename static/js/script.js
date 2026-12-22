@@ -38,6 +38,9 @@
   const summaryResultTopic = document.getElementById("summary-pdf-result-topic");
   const summaryPointsPill = document.getElementById("summary-pdf-points-pill");
   const summarySummary = document.getElementById("summary-pdf-summary");
+  const downloadButton = document.getElementById("download-summary-button");
+
+  let lastSummary = null; // { document, summary, points }
 
   // Character counter
   input.addEventListener("input", function () {
@@ -230,6 +233,31 @@
     }
     summarizePdf();
   });
+
+  downloadButton.addEventListener("click", function () {
+    if (!lastSummary) return;
+    var lines = [];
+    lines.push("PDF Summary - " + lastSummary.document);
+    lines.push("========================================");
+    lines.push("");
+    lastSummary.points.forEach(function (p, i) {
+      var page = p.page !== undefined ? " (page " + p.page + ")" : "";
+      lines.push((i + 1) + ". " + p.text + page);
+    });
+    lines.push("");
+    lines.push("Total points: " + lastSummary.points.length);
+
+    var blob = new Blob([lines.join("
+")], { type: "text/plain;charset=utf-8" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = lastSummary.document.replace(/[^a-z0-9]/gi, "_") + "_summary.txt";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  });
   }
 
   function renderResult(data) {
@@ -345,6 +373,9 @@
     summaryResult.classList.add("hidden");
     summaryError.classList.add("hidden");
     summaryError.textContent = "";
+    lastSummary = null;
+    downloadButton.disabled = true;
+    downloadButton.style.display = "none";
   }
 
   function renderSummary(data) {
@@ -387,6 +418,14 @@
 
     summaryResult.classList.remove("hidden");
     input.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+    lastSummary = {
+      document: data.document || "uploaded PDF",
+      summary: data.summary || "",
+      points: data.points || [],
+    };
+    downloadButton.disabled = false;
+    downloadButton.style.display = "inline-block";
   }
 
   function escapeHtml(text) {
