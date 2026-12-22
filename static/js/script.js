@@ -39,6 +39,7 @@
   const summaryPointsPill = document.getElementById("summary-pdf-points-pill");
   const summarySummary = document.getElementById("summary-pdf-summary");
   const downloadButton = document.getElementById("download-summary-button");
+  const clearButton = document.getElementById("clear-pdf-button");
 
   const searchInput = document.getElementById("search-pdf-input");
   const searchButton = document.getElementById("search-pdf-button");
@@ -198,11 +199,13 @@
       sourcePdf.disabled = false;
       summarizeButton.disabled = false;
       searchButton.disabled = false;
+      clearButton.disabled = false;
       setSource("pdf");
     } catch (err) {
       uploadedPdf = null;
       summarizeButton.disabled = true;
       searchButton.disabled = true;
+      clearButton.disabled = true;
       const msg = isNetworkError(err)
         ? "Network error while uploading. The server may have run out of memory while loading the embedding model. Try clicking 'Uploaded PDF' to initialize, then upload again."
         : err.message || "Upload failed.";
@@ -285,6 +288,10 @@
     if ((searchInput.value || "").trim()) {
       hideSearchResults();
     }
+  });
+
+  clearButton.addEventListener("click", function () {
+    clearPdf();
   });
   }
 
@@ -461,6 +468,70 @@
     const div = document.createElement("div");
     div.textContent = text;
     return div.innerHTML;
+  }
+
+  async function clearPdf() {
+    showLoader(true, "Clearing PDF data...");
+    try {
+      const response = await fetch("/api/clear-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+
+      let data;
+      try {
+        data = await response.json();
+      } catch (parseErr) {
+        throw new Error("Server returned an invalid response.");
+      }
+
+      showLoader(false);
+
+      if (!response.ok) {
+        if (data && data.error) {
+          setError(data.error);
+        } else {
+          setError("Server error (status " + response.status + ").");
+        }
+        return;
+      }
+
+      // Reset all PDF-related state.
+      uploadedPdf = null;
+      lastSummary = null;
+
+      // Clear summary results.
+      hideSummaryResults();
+      // Clear search results.
+      hideSearchResults();
+      // Clear search input.
+      searchInput.value = "";
+
+      // Disable PDF-dependent buttons.
+      summarizeButton.disabled = true;
+      searchButton.disabled = true;
+      clearButton.disabled = true;
+      downloadButton.style.display = "none";
+
+      // Reset PDF status text.
+      pdfStatus.textContent = "No PDF uploaded.";
+      pdfStatus.style.color = "var(--text-muted)";
+
+      // Reset source to knowledge base.
+      setSource("knowledge");
+      sourcePdf.disabled = true;
+
+      clearError();
+    } catch (err) {
+      showLoader(false);
+      setError(
+        isNetworkError(err)
+          ? "Unable to reach the server. Make sure Flask is running."
+          : err.message || "Clear failed."
+      );
+      console.error("[Skill Path AI] Clear error:", err);
+    }
   }
 
   async function searchPdf(query) {

@@ -432,6 +432,35 @@ def search_pdf() -> Any:
     ), 200
 
 
+@app.route("/api/clear-pdf", methods=["POST"])
+def clear_pdf() -> Any:
+    """Clear the currently uploaded PDF and reset the RAG index.
+
+    Removes all indexed chunks, embeddings, and document metadata from the
+    active rag_index so that no old PDF data affects a future upload.
+    """
+    global rag_index
+
+    if not request.is_json:
+        return _json_error("Request must be JSON.", 415)
+
+    old_document = rag_index.document_name
+    rag_index = RagIndex()
+
+    logger.info(
+        "PDF cleared: previous document '%s' removed, index reset", old_document
+    )
+
+    return jsonify(
+        {
+            "match_found": True,
+            "answer": "PDF cleared successfully.",
+            "document": None,
+            "error": None,
+        }
+    ), 200
+
+
 @app.errorhandler(404)
 def not_found(error: Any) -> Any:
     """Friendly 404 handler."""

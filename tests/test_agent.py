@@ -715,6 +715,131 @@ class PdfRagApiTests(unittest.TestCase):
             self.assertIn(p["text"], download_text)
             self.assertIn("page", str(p))
 
+    def test_clear_pdf_returns_200(self):
+        """POST /api/clear-pdf returns 200 with success message."""
+        pdf_bytes = _make_pdf("Machine learning models learn patterns from data.")
+        self._upload(pdf_bytes, filename="clear_test.pdf")
+
+        resp = self.client.post(
+            "/api/clear-pdf",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data.get("match_found", False))
+        self.assertIsNone(data.get("error"))
+        self.assertIsNone(data.get("document"))
+
+    def test_clear_pdf_resets_index(self):
+        """After clearing, the index is empty and old PDF data is gone."""
+        pdf_bytes = _make_pdf("Machine learning models learn patterns from data.")
+        self._upload(pdf_bytes, filename="old.pdf")
+
+        resp = self.client.post(
+            "/api/clear-pdf",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "machine learning"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "machine learning"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+
+        resp = self.client.post(
+            "/api/summary-pdf",
+            data=json.dumps({"max_points": 3}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+
+    def test_clear_then_upload_new_pdf(self):
+        """Clear, then upload a new PDF; new data works and old data is gone."""
+        pdf_a = _make_pdf("Alpha beta gamma unique phrase AAAAA.")
+        self._upload(pdf_a, filename="doc_a.pdf")
+
+        resp = self.client.post(
+            "/api/clear-pdf",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+
+        pdf_b = _make_pdf("Delta epsilon zeta unique phrase BBBBB.")
+        resp_b = self._upload(pdf_b, filename="doc_b.pdf")
+        self.assertEqual(resp_b.status_code, 200)
+        self.assertEqual(resp_b.get_json()["document"], "doc_b.pdf")
+
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "BBBBB"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertGreater(data["count"], 0)
+
+        resp = self.client.post(
+            "/api/search-pdf",
+            data=json.dumps({"query": "AAAAA"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertEqual(data["count"], 0)
+
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "BBBBB"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["match_found"])
+        self.assertIn("BBBBB", (data["answer"] or ""))
+
+        resp = self.client.post(
+            "/api/ask-pdf",
+            data=json.dumps({"question": "AAAAA"}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertFalse(data["match_found"])
+
+    def test_clear_pdf_without_upload(self):
+        """Clear with no PDF uploaded still returns 200 (idempotent)."""
+        resp = self.client.post(
+            "/api/clear-pdf",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data.get("match_found", False))
+        self.assertIsNone(data.get("error"))
+
+    def test_clear_pdf_non_json_returns_415(self):
+        """Clear with non-JSON content returns 415."""
+        resp = self.client.post(
+            "/api/clear-pdf",
+            data="not json",
+            content_type="text/plain",
+        )
+        self.assertEqual(resp.status_code, 415)
+
+
     def test_search_pdf_returns_matches_with_pages(self):
         """Search returns matching snippets with correct page numbers."""
         pdf_bytes = _make_multi_page_pdf(
