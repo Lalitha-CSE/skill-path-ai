@@ -41,6 +41,7 @@
   const downloadButton = document.getElementById("download-summary-button");
   const analyticsButton = document.getElementById("analytics-pdf-button");
   const analyticsResult = document.getElementById("pdf-analytics");
+  const clearButton = document.getElementById("clear-pdf-button");
 
   const searchInput = document.getElementById("search-pdf-input");
   const searchButton = document.getElementById("search-pdf-button");
