@@ -39,7 +39,8 @@
   const summaryPointsPill = document.getElementById("summary-pdf-points-pill");
   const summarySummary = document.getElementById("summary-pdf-summary");
   const downloadButton = document.getElementById("download-summary-button");
-  const clearButton = document.getElementById("clear-pdf-button");
+  const analyticsButton = document.getElementById("analytics-pdf-button");
+  const analyticsResult = document.getElementById("pdf-analytics");
 
   const searchInput = document.getElementById("search-pdf-input");
   const searchButton = document.getElementById("search-pdf-button");
@@ -197,8 +198,9 @@
       pdfStatus.textContent = "Uploaded: " + data.document + " (" + data.chunks + " chunks)";
       pdfStatus.style.color = "var(--success)";
       sourcePdf.disabled = false;
-      summarizeButton.disabled = false;
-      searchButton.disabled = false;
+       summarizeButton.disabled = false;
+       analyticsButton.disabled = false;
+       searchButton.disabled = false;
       clearButton.disabled = false;
       setSource("pdf");
     } catch (err) {
@@ -239,12 +241,12 @@
     if (file) uploadPdf(file);
   });
 
-  summarizeButton.addEventListener("click", function () {
+  analyticsButton.addEventListener("click", function () {
     if (!uploadedPdf) {
       setError("Please upload a PDF first.");
       return;
     }
-    summarizePdf();
+    pdfAnalytics();
   });
 
   downloadButton.addEventListener("click", function () {
@@ -404,7 +406,34 @@
     }
   }
 
-  function hideSummaryResults() {
+  async function pdfAnalytics() {
+    analyticsResult.style.display = "none";
+    analyticsResult.textContent = "";
+    analyticsButton.disabled = true;
+    try {
+      const response = await fetch("/api/pdf-analytics", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await response.json();
+      analyticsButton.disabled = false;
+      if (!response.ok) {
+        setError(data && data.error ? data.error : "Analytics failed.");
+        return;
+      }
+      var html = "<strong>" + (data.document || "PDF") + " Analytics</strong><br/>";
+      html += "Pages: " + data.pages + " &nbsp;|&nbsp; Words: " + data.words + " &nbsp;|&nbsp; Chars: " + data.characters + " &nbsp;|&nbsp; Avg words/page: " + data.avg_words_per_page + "<br/>";
+      if (data.top_words && data.top_words.length) {
+        html += "Top words: " + data.top_words.map(function (w) { return w.word + " (" + w.count + ")"; }).join(", ");
+      }
+      analyticsResult.innerHTML = html;
+      analyticsResult.style.display = "block";
+    } catch (err) {
+      analyticsButton.disabled = false;
+      setError(err.message || "Analytics failed.");
+    }
+  }
     summaryResult.classList.add("hidden");
     summaryError.classList.add("hidden");
     summaryError.textContent = "";
@@ -503,14 +532,18 @@
 
       // Clear summary results.
       hideSummaryResults();
-      // Clear search results.
-      hideSearchResults();
+       // Clear search results.
+       hideSearchResults();
+       // Clear analytics results.
+       analyticsResult.style.display = "none";
+       analyticsResult.textContent = "";
       // Clear search input.
       searchInput.value = "";
 
-      // Disable PDF-dependent buttons.
-      summarizeButton.disabled = true;
-      searchButton.disabled = true;
+       // Disable PDF-dependent buttons.
+       summarizeButton.disabled = true;
+       analyticsButton.disabled = true;
+       searchButton.disabled = true;
       clearButton.disabled = true;
       downloadButton.style.display = "none";
 

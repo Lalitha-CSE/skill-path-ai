@@ -137,6 +137,7 @@ class RagIndex:
         self.chunk_pages: List[int] = []
         self.embeddings: Optional[np.ndarray] = None
         self.document_name: Optional[str] = None
+        self.pages: Optional[List[Dict[str, Any]]] = None
 
     def clear(self) -> None:
         """Remove all stored chunks and vectors."""
@@ -144,6 +145,7 @@ class RagIndex:
         self.chunk_pages = []
         self.embeddings = None
         self.document_name = None
+        self.pages = None
 
     def add_document(
         self,
@@ -543,5 +545,122 @@ class RagIndex:
             "matches": matches,
             "query": query.strip(),
             "count": len(matches),
+            "error": None,
+        }
+
+    def analytics(self) -> Dict[str, Any]:
+        """Compute analytics for the indexed PDF document.
+
+        Returns page count, word count, character count, average words per
+        page, and the top-10 most frequent meaningful words (stop words
+        excluded, case-insensitive, punctuation ignored).
+
+        Reuses the raw extracted page text stored during upload.
+        """
+        if self.embeddings is None or not self.chunks:
+            return {
+                "pages": 0,
+                "words": 0,
+                "characters": 0,
+                "avg_words_per_page": 0.0,
+                "top_words": [],
+                "document": self.document_name or "uploaded PDF",
+                "error": (
+                    "No PDF has been uploaded yet. Please upload a PDF first."
+                ),
+            }
+
+        # Use raw extracted pages if available, otherwise fall back to chunks.
+        if self.pages:
+            total_pages = len(self.pages)
+            full_text = "\n".join(
+                p.get("text", "") for p in self.pages
+            )
+        else:
+            total_pages = len(set(self.chunk_pages)) or 1
+            full_text = "\n".join(self.chunks)
+
+        if total_pages == 0:
+            total_pages = 1
+
+        # Word count (case-insensitive, punctuation ignored for tokenization).
+        words = full_text.split()
+        total_words = len(words)
+        total_chars = len(full_text)
+        avg_words_per_page = (
+            round(total_words / total_pages, 2) if total_pages > 0 else 0.0
+        )
+
+        # Stop words set (common English words to exclude from top words).
+        stop_words = {
+            "the", "a", "an", "and", "or", "but", "in", "on", "at", "to",
+            "for", "of", "with", "by", "from", "is", "are", "was", "were",
+            "be", "been", "being", "have", "has", "had", "do", "does", "did",
+            "will", "would", "could", "should", "may", "might", "shall",
+            "can", "need", "dare", "ought", "used", "it", "its", "this",
+            "that", "these", "those", "i", "me", "my", "myself", "we", "our",
+            "ours", "ourselves", "you", "your", "yours", "yourself",
+            "yourselves", "he", "him", "his", "himself", "she", "her", "hers",
+            "herself", "they", "them", "their", "theirs", "themselves",
+            "what", "which", "who", "whom", "whose", "when", "where", "why",
+            "how", "all", "each", "every", "both", "few", "more", "most",
+            "other", "some", "such", "no", "nor", "not", "only", "own",
+            "same", "so", "than", "too", "very", "just", "because", "as",
+            "until", "while", "during", "before", "after", "above", "below",
+            "between", "through", "into", "out", "off", "over", "under",
+            "again", "further", "then", "once", "here", "there", "any",
+            "if", "about", "up", "down", "any", "also", "am", "an", "are",
+            "as", "at", "be", "by", "do", "go", "he", "if", "in", "is",
+            "it", "me", "my", "no", "of", "on", "or", "so", "to", "up",
+            "us", "we", "an", "as", "at", "be", "by", "do", "go", "he",
+            "if", "in", "is", "it", "me", "my", "no", "of", "on", "or",
+            "so", "to", "up", "us", "we", "about", "above", "after",
+            "again", "against", "all", "am", "an", "and", "any", "are",
+            "as", "at", "be", "because", "been", "before", "being",
+            "below", "between", "both", "but", "by", "can", "did", "do",
+            "does", "doing", "down", "during", "each", "few", "for",
+            "from", "further", "had", "has", "have", "having", "he", "her",
+            "here", "hers", "herself", "him", "himself", "his", "how",
+            "i", "if", "in", "into", "is", "it", "its", "itself", "just",
+            "me", "more", "most", "my", "myself", "no", "nor", "not",
+            "now", "of", "off", "on", "once", "only", "or", "other",
+            "our", "ours", "ourselves", "out", "over", "own", "same",
+            "she", "should", "so", "some", "such", "than", "that", "the",
+            "their", "theirs", "them", "themselves", "then", "there",
+            "these", "they", "this", "those", "through", "to", "too",
+            "under", "until", "up", "very", "was", "we", "were", "what",
+            "when", "where", "which", "while", "who", "whom", "why",
+            "will", "with", "you", "your", "yours", "yourself",
+            "yourselves", "also", "just", "even", "back", "still", "way",
+            "get", "got", "make", "made", "take", "took", "come", "came",
+            "see", "saw", "know", "knew", "think", "thought", "look",
+            "looked", "want", "wanted", "give", "gave", "use", "used",
+            "find", "found", "tell", "told", "ask", "asked", "work",
+            "worked", "seem", "seemed", "feel", "felt", "try", "tried",
+            "leave", "left", "call", "called",
+        }
+
+        # Tokenize: split on non-alphanumeric, lowercase, strip punctuation.
+        word_counts: Dict[str, int] = {}
+        for raw_word in words:
+            w = raw_word.lower().strip(".,!?;:\"'()-")
+            if len(w) >= 3 and w.isalpha() and w not in stop_words:
+                word_counts[w] = word_counts.get(w, 0) + 1
+
+        # Sort by count descending, then word ascending for tie-breaking.
+        sorted_words = sorted(
+            word_counts.items(), key=lambda x: (-x[1], x[0])
+        )
+        top_words = [
+            {"word": w, "count": c} for w, c in sorted_words[:10]
+        ]
+
+        return {
+            "pages": total_pages,
+            "words": total_words,
+            "characters": total_chars,
+            "avg_words_per_page": avg_words_per_page,
+            "top_words": top_words,
+            "document": self.document_name or "uploaded PDF",
             "error": None,
         }

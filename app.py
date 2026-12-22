@@ -239,6 +239,7 @@ def upload_pdf() -> Any:
 
     # Swap in the new index only after successful processing; a failed upload
     # leaves the previous active index untouched.
+    new_index.pages = pages
     rag_index = new_index
 
     logger.info("PDF indexed: %d chunks", chunk_count)
@@ -457,6 +458,41 @@ def clear_pdf() -> Any:
             "answer": "PDF cleared successfully.",
             "document": None,
             "error": None,
+        }
+    ), 200
+
+
+@app.route("/api/pdf-analytics", methods=["POST"])
+def pdf_analytics() -> Any:
+    """Return analytics for the uploaded PDF (pages, words, chars, top words)."""
+    if rag_index.embeddings is None or not rag_index.chunks:
+        return _json_error(
+            "No PDF has been uploaded yet. Please upload a PDF first.", 409
+        )
+
+    try:
+        result = rag_index.analytics()
+    except RagError as exc:
+        return _json_error(str(exc), 500)
+    except MemoryError as exc:
+        _log_exception("PDF analytics", exc)
+        return _json_error(
+            "Out of memory while computing analytics. Try a smaller PDF.", 500
+        )
+    except Exception as exc:
+        exc_type = _log_exception("PDF analytics", exc)
+        return _json_error("Could not compute analytics for the PDF.", 500,
+                           exception_type=exc_type)
+
+    return jsonify(
+        {
+            "pages": result.get("pages", 0),
+            "words": result.get("words", 0),
+            "characters": result.get("characters", 0),
+            "avg_words_per_page": result.get("avg_words_per_page", 0.0),
+            "top_words": result.get("top_words", []),
+            "document": result.get("document", rag_index.document_name or "uploaded PDF"),
+            "error": result.get("error"),
         }
     ), 200
 

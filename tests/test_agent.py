@@ -1260,5 +1260,107 @@ class FlaskRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
 
 
+class TestPdfAnalytics(unittest.TestCase):
+    def setUp(self):
+        app.testing = True
+        self.client = app.test_client()
+        app_module.rag_index = RagIndex()
+        self.addCleanup(app_module.rag_index.clear)
+
+    def _upload(self, pdf_bytes, filename="test.pdf"):
+        data = {"pdf": (io.BytesIO(pdf_bytes), filename)}
+        return self.client.post(
+            "/api/upload-pdf",
+            data=data,
+            content_type="multipart/form-data",
+        )
+
+    def test_pdf_analytics_returns_correct_counts(self):
+        text = "Machine learning models learn patterns from data. Data science uses data."
+        pdf_bytes = _make_pdf(text)
+        self._upload(pdf_bytes, filename="a.pdf")
+        resp = self.client.post(
+            "/api/pdf-analytics",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertIsNone(data.get("error"))
+        self.assertGreaterEqual(data["pages"], 1)
+        self.assertGreater(data["words"], 0)
+        self.assertGreater(data["characters"], 0)
+        self.assertGreaterEqual(data["avg_words_per_page"], 0.0)
+
+    def test_pdf_analytics_top_words(self):
+        text = "apple banana apple cherry apple banana"
+        pdf_bytes = _make_pdf(text)
+        self._upload(pdf_bytes, filename="b.pdf")
+        resp = self.client.post(
+            "/api/pdf-analytics",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        data = resp.get_json()
+        self.assertEqual(resp.status_code, 200)
+        top = data["top_words"]
+        self.assertLessEqual(len(top), 10)
+        words = [w["word"] for w in top]
+        self.assertIn("apple", words)
+        # apple count should be highest
+        apple_entry = next(w for w in top if w["word"] == "apple")
+        self.assertEqual(apple_entry["count"], 3)
+
+    def test_pdf_analytics_without_upload_returns_409(self):
+        # Ensure cleared state
+        self.client.post("/api/clear-pdf", data=json.dumps({}), content_type="application/json")
+        resp = self.client.post(
+            "/api/pdf-analytics",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+        data = resp.get_json()
+        self.assertIsNotNone(data.get("error"))
+
+    def test_pdf_analytics_clears_on_clear(self):
+        text = "Machine learning models learn patterns from data."
+        pdf_bytes = _make_pdf(text)
+        self._upload(pdf_bytes, filename="c.pdf")
+        self.client.post("/api/clear-pdf", data=json.dumps({}), content_type="application/json")
+        resp = self.client.post(
+            "/api/pdf-analytics",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+
+    def test_pdf_analytics_updates_on_new_upload(self):
+        pdf_bytes1 = _make_pdf("alpha beta gamma")
+        self._upload(pdf_bytes1, filename="d1.pdf")
+        resp1 = self.client.post(
+            "/api/pdf-analytics",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        data1 = resp1.get_json()
+
+        self.client.post("/api/clear-pdf", data=json.dumps({}), content_type="application/json")
+
+        pdf_bytes2 = _make_pdf("delta epsilon zeta")
+        self._upload(pdf_bytes2, filename="d2.pdf")
+        resp2 = self.client.post(
+            "/api/pdf-analytics",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        data2 = resp2.get_json()
+        self.assertEqual(resp2.status_code, 200)
+        # top words should differ
+        words1 = [w["word"] for w in data1["top_words"]]
+        words2 = [w["word"] for w in data2["top_words"]]
+        self.assertNotEqual(words1, words2)
+
+
 if __name__ == "__main__":
     unittest.main()
