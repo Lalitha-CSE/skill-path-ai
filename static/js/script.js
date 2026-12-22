@@ -242,6 +242,14 @@
     if (file) uploadPdf(file);
   });
 
+  summarizeButton.addEventListener("click", function () {
+    if (!uploadedPdf) {
+      setError("Please upload a PDF first.");
+      return;
+    }
+    summarizePdf();
+  });
+
   analyticsButton.addEventListener("click", function () {
     if (!uploadedPdf) {
       setError("Please upload a PDF first.");
