@@ -434,6 +434,7 @@
       setError(err.message || "Analytics failed.");
     }
   }
+  function hideSummaryResults() {
     summaryResult.classList.add("hidden");
     summaryError.classList.add("hidden");
     summaryError.textContent = "";
