@@ -497,6 +497,55 @@ def pdf_analytics() -> Any:
     ), 200
 
 
+@app.route("/api/generate-quiz", methods=["POST"])
+def generate_quiz() -> Any:
+    """Generate a multiple-choice quiz from the uploaded PDF."""
+    if rag_index.embeddings is None or not rag_index.chunks:
+        return _json_error(
+            "No PDF has been uploaded yet. Please upload a PDF first.", 409
+        )
+
+    if not request.is_json:
+        return _json_error("Request must be JSON.", 415)
+
+    data = request.get_json(silent=True) or {}
+    num_questions = data.get("num_questions", 5)
+    try:
+        num_questions = int(num_questions)
+    except (TypeError, ValueError):
+        return _json_error("num_questions must be an integer.", 400)
+    if num_questions < 1:
+        num_questions = 1
+    if num_questions > 10:
+        num_questions = 10
+
+    try:
+        result = rag_index.generate_quiz(num_questions=num_questions)
+    except RagError as exc:
+        return _json_error(str(exc), 500)
+    except MemoryError as exc:
+        _log_exception("Quiz generation", exc)
+        return _json_error("Out of memory while generating quiz.", 500)
+    except Exception as exc:
+        exc_type = _log_exception("Quiz generation", exc)
+        return _json_error("Could not generate quiz for the PDF.", 500,
+                           exception_type=exc_type)
+
+    if result.get("error") and not result.get("questions"):
+        # Insufficient content -> 422
+        if "Insufficient" in (result.get("error") or ""):
+            return _json_error(result.get("error"), 422)
+
+    return jsonify(
+        {
+            "questions": result.get("questions", []),
+            "count": result.get("count", 0),
+            "document": result.get("document", rag_index.document_name or "uploaded PDF"),
+            "error": result.get("error"),
+        }
+    ), 200
+
+
 @app.errorhandler(404)
 def not_found(error: Any) -> Any:
     """Friendly 404 handler."""

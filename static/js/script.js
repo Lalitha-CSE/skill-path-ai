@@ -41,6 +41,8 @@
   const downloadButton = document.getElementById("download-summary-button");
   const analyticsButton = document.getElementById("analytics-pdf-button");
   const analyticsResult = document.getElementById("pdf-analytics");
+  const quizButton = document.getElementById("quiz-pdf-button");
+  const quizResult = document.getElementById("pdf-quiz");
   const clearButton = document.getElementById("clear-pdf-button");
 
   const searchInput = document.getElementById("search-pdf-input");
@@ -201,6 +203,7 @@
       sourcePdf.disabled = false;
        summarizeButton.disabled = false;
        analyticsButton.disabled = false;
+       quizButton.disabled = false;
        searchButton.disabled = false;
       clearButton.disabled = false;
       setSource("pdf");
@@ -250,6 +253,13 @@
     summarizePdf();
   });
 
+  quizButton.addEventListener("click", function () {
+    if (!uploadedPdf) {
+      setError("Please upload a PDF first.");
+      return;
+    }
+    generateQuiz();
+  });
   analyticsButton.addEventListener("click", function () {
     if (!uploadedPdf) {
       setError("Please upload a PDF first.");
@@ -443,6 +453,132 @@
       setError(err.message || "Analytics failed.");
     }
   }
+  async function generateQuiz() {
+    quizResult.style.display = "none";
+    quizResult.textContent = "";
+    quizButton.disabled = true;
+    try {
+      const response = await fetch("/api/generate-quiz", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ num_questions: 5 }),
+      });
+      const data = await response.json();
+      quizButton.disabled = false;
+      if (!response.ok) {
+        setError(data && data.error ? data.error : "Quiz generation failed.");
+        return;
+      }
+      if (data.error) {
+        setError(data.error);
+        return;
+      }
+      renderQuiz(data);
+    } catch (err) {
+      quizButton.disabled = false;
+      setError(err.message || "Quiz generation failed.");
+    }
+  }
+
+  function renderQuiz(data) {
+    var questions = data.questions || [];
+    quizResult.textContent = "";
+    if (!questions.length) {
+      var emptyMsg = document.createElement("p");
+      emptyMsg.textContent = "No quiz questions could be generated.";
+      quizResult.appendChild(emptyMsg);
+      quizResult.style.display = "block";
+      return;
+    }
+
+    var title = document.createElement("strong");
+    title.textContent = "Quiz - " + (data.document || "PDF");
+    quizResult.appendChild(title);
+    quizResult.appendChild(document.createElement("br"));
+
+    var scoreEl = document.createElement("div");
+    scoreEl.id = "quiz-score";
+    scoreEl.style.marginTop = "8px";
+    scoreEl.style.fontWeight = "bold";
+    quizResult.appendChild(scoreEl);
+
+    var form = document.createElement("form");
+    form.id = "quiz-form";
+    form.style.marginTop = "6px";
+
+    questions.forEach(function (q, qi) {
+      var qDiv = document.createElement("div");
+      qDiv.className = "quiz-question";
+
+      var qNum = document.createElement("strong");
+      qNum.textContent = (qi + 1) + ". ";
+      qDiv.appendChild(qNum);
+
+      var qText = document.createElement("span");
+      qText.textContent = q.question;
+      qDiv.appendChild(qText);
+      qDiv.appendChild(document.createElement("br"));
+
+      q.options.forEach(function (opt, oi) {
+        var label = document.createElement("label");
+        var input = document.createElement("input");
+        input.type = "radio";
+        input.name = "q" + qi;
+        input.value = String(oi);
+        input.dataset.qi = qi;
+        input.dataset.oi = oi;
+        label.appendChild(input);
+        var optText = document.createElement("span");
+        optText.textContent = " " + opt;
+        label.appendChild(optText);
+        qDiv.appendChild(label);
+        qDiv.appendChild(document.createElement("br"));
+      });
+
+      qDiv.appendChild(document.createElement("br"));
+      form.appendChild(qDiv);
+    });
+
+    var submitBtn = document.createElement("button");
+    submitBtn.type = "button";
+    submitBtn.id = "submit-quiz-btn";
+    submitBtn.className = "btn btn-secondary";
+    submitBtn.textContent = "Submit Quiz";
+    form.appendChild(submitBtn);
+
+    quizResult.appendChild(form);
+    quizResult.style.display = "block";
+
+    var submitted = false;
+    submitBtn.addEventListener("click", function () {
+      if (submitted) {
+        return;
+      }
+      submitted = true;
+      submitBtn.disabled = true;
+
+      var score = 0;
+      questions.forEach(function (q, qi) {
+        var selected = form.querySelector('input[name="q' + qi + '"]:checked');
+        var val = selected ? parseInt(selected.value, 10) : -1;
+        var isCorrect = val === q.correct_index;
+        if (isCorrect) {
+          score++;
+        }
+        // Highlight options for this question.
+        var inputs = form.querySelectorAll('input[name="q' + qi + '"]');
+        inputs.forEach(function (inp) {
+          var lab = inp.parentElement;
+          if (parseInt(inp.value, 10) === q.correct_index) {
+            lab.classList.add("quiz-correct");
+          } else if (selected && inp === selected && !isCorrect) {
+            lab.classList.add("quiz-incorrect");
+          }
+        });
+      });
+      scoreEl.textContent = "Score: " + score + " / " + questions.length;
+    });
+  }
   function hideSummaryResults() {
     summaryResult.classList.add("hidden");
     summaryError.classList.add("hidden");
@@ -547,12 +683,16 @@
        // Clear analytics results.
        analyticsResult.style.display = "none";
        analyticsResult.textContent = "";
+       // Clear quiz results.
+       quizResult.style.display = "none";
+       quizResult.textContent = "";
       // Clear search input.
       searchInput.value = "";
 
        // Disable PDF-dependent buttons.
        summarizeButton.disabled = true;
        analyticsButton.disabled = true;
+       quizButton.disabled = true;
        searchButton.disabled = true;
       clearButton.disabled = true;
       downloadButton.style.display = "none";

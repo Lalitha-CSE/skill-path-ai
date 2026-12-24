@@ -1362,5 +1362,124 @@ class TestPdfAnalytics(unittest.TestCase):
         self.assertNotEqual(words1, words2)
 
 
+class TestPdfQuiz(unittest.TestCase):
+    def setUp(self):
+        app.testing = True
+        self.client = app.test_client()
+        app_module.rag_index = RagIndex()
+        self.addCleanup(app_module.rag_index.clear)
+
+    def _upload(self, pdf_bytes, filename="doc.pdf"):
+        return self.client.post(
+            "/api/upload-pdf",
+            data={"pdf": (io.BytesIO(pdf_bytes), filename)},
+            content_type="multipart/form-data",
+        )
+
+    def test_quiz_success(self):
+        text = "Machine learning is a subset of artificial intelligence systems. Supervised learning uses labeled training data for models. Unsupervised learning finds hidden patterns in datasets. Reinforcement learning uses reward signals for agents. Deep learning uses neural networks for representation. "
+        self._upload(_make_pdf(text))
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": 3}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertIsNone(data.get("error"))
+        self.assertGreaterEqual(data["count"], 3)
+        self.assertEqual(len(data["questions"]), data["count"])
+
+    def test_quiz_four_options(self):
+        text = "Machine learning is a subset of artificial intelligence systems. Supervised learning uses labeled training data for models. Unsupervised learning finds hidden patterns in datasets. Reinforcement learning uses reward signals for agents. Deep learning uses neural networks for representation. "
+        self._upload(_make_pdf(text))
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": 3}),
+            content_type="application/json",
+        )
+        data = resp.get_json()
+        for q in data["questions"]:
+            self.assertEqual(len(q["options"]), 4)
+
+    def test_quiz_valid_correct_index(self):
+        text = "Machine learning is a subset of artificial intelligence systems. Supervised learning uses labeled training data for models. Unsupervised learning finds hidden patterns in datasets. Reinforcement learning uses reward signals for agents. Deep learning uses neural networks for representation. "
+        self._upload(_make_pdf(text))
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": 3}),
+            content_type="application/json",
+        )
+        data = resp.get_json()
+        for q in data["questions"]:
+            self.assertIn(q["correct_index"], range(4))
+
+    def test_quiz_unique_options(self):
+        text = "Machine learning is a subset of artificial intelligence systems. Supervised learning uses labeled training data for models. Unsupervised learning finds hidden patterns in datasets. Reinforcement learning uses reward signals for agents. Deep learning uses neural networks for representation. "
+        self._upload(_make_pdf(text))
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": 3}),
+            content_type="application/json",
+        )
+        data = resp.get_json()
+        for q in data["questions"]:
+            self.assertEqual(len(set(q["options"])), 4)
+
+    def test_quiz_insufficient_content(self):
+        self._upload(_make_pdf("Hi."))
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": 5}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 422)
+        data = resp.get_json()
+        self.assertIsNotNone(data.get("error"))
+
+    def test_quiz_no_upload_returns_409(self):
+        app_module.rag_index.clear()
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": 5}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+
+    def test_quiz_invalid_count(self):
+        text = "Machine learning is a subset of artificial intelligence systems. Supervised learning uses labeled training data for models. Unsupervised learning finds hidden patterns in datasets. Reinforcement learning uses reward signals for agents. Deep learning uses neural networks for representation. "
+        self._upload(_make_pdf(text))
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": "abc"}),
+            content_type="application/json",
+        )
+        # Should not crash; defaults or 400
+        self.assertIn(resp.status_code, (200, 400))
+
+    def test_quiz_max_count(self):
+        text = "Machine learning is a subset of artificial intelligence systems. Supervised learning uses labeled training data for models. Unsupervised learning finds hidden patterns in datasets. Reinforcement learning uses reward signals for agents. Deep learning uses neural networks for representation. " * 2
+        self._upload(_make_pdf(text))
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": 100}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertLessEqual(data["count"], 10)
+
+    def test_quiz_clear_unaffected(self):
+        text = "Machine learning is a subset of artificial intelligence systems. Supervised learning uses labeled training data for models. Unsupervised learning finds hidden patterns in datasets. Reinforcement learning uses reward signals for agents. Deep learning uses neural networks for representation. "
+        self._upload(_make_pdf(text))
+        self.client.post("/api/clear-pdf", data=json.dumps({}), content_type="application/json")
+        resp = self.client.post(
+            "/api/generate-quiz",
+            data=json.dumps({"num_questions": 3}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 409)
+
+
 if __name__ == "__main__":
     unittest.main()

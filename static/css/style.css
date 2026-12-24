@@ -692,6 +692,47 @@ a:hover {
   margin-top: 8px;
 }
 
+/* Quiz section */
+.quiz-btn {
+  background: var(--accent);
+  color: #ffffff;
+}
+.quiz-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.pdf-quiz {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card-bg);
+}
+.quiz-question {
+  margin: 10px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card-bg);
+}
+.quiz-question label {
+  display: block;
+  margin: 4px 0;
+  cursor: pointer;
+  line-height: 1.5;
+}
+.quiz-correct {
+  color: var(--success);
+  font-weight: 600;
+}
+.quiz-incorrect {
+  color: var(--danger);
+  font-weight: 600;
+}
+#submit-quiz-btn {
+  margin-top: 8px;
+}
+
 /* Responsive */
 @media (max-width: 640px) {
   .header-inner {

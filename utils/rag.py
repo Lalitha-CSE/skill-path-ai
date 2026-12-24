@@ -664,3 +664,114 @@ class RagIndex:
             "document": self.document_name or "uploaded PDF",
             "error": None,
         }
+
+    def generate_quiz(self, num_questions: int = 5) -> Dict[str, Any]:
+        """Generate extractive fill-in-the-blank MCQs from the uploaded PDF.
+
+        Returns a dict with ``questions`` (list of {question, options, correct_index}),
+        ``count``, ``document``, and ``error``.
+        """
+        if self.embeddings is None or not self.chunks:
+            return {
+                "questions": [],
+                "count": 0,
+                "document": self.document_name or "uploaded PDF",
+                "error": "No PDF has been uploaded yet. Please upload a PDF first.",
+            }
+
+        # Use raw extracted pages if available.
+        if self.pages:
+            full_text = "\n".join(p.get("text", "") for p in self.pages)
+        else:
+            full_text = "\n".join(self.chunks)
+
+        # Split into sentences.
+        import re
+        sentences = re.split(r"(?<=[.!?])\s+", full_text)
+        sentences = [s.strip() for s in sentences if len(s.split()) >= 6]
+
+        # Collect meaningful words (>=4 chars, alpha) for distractors.
+        words = [w.lower() for w in re.findall(r"\b[a-zA-Z]{4,}\b", full_text)]
+        # Frequency for distractor selection (most common first).
+        from collections import Counter
+        word_counts = Counter(words)
+        candidate_distractors = [w for w, _ in word_counts.most_common(30)]
+
+        questions = []
+        used_sentences = set()
+        used_answers = set()
+
+        for sent in sentences:
+            if len(questions) >= num_questions:
+                break
+            # Pick a meaningful word to blank out (not a stop word).
+            stop = {
+                "this", "that", "with", "from", "have", "been", "were", "they",
+                "their", "them", "these", "those", "which", "when", "where",
+                "what", "will", "would", "could", "should", "about", "into",
+                "over", "under", "after", "before", "between", "through",
+            }
+            tokens = re.findall(r"\b[a-zA-Z]{4,}\b", sent)
+            candidates = [t for t in tokens if t.lower() not in stop]
+            if not candidates:
+                continue
+            # Pick the least common candidate to make a good blank.
+            answer = min(candidates, key=lambda t: word_counts.get(t.lower(), 0))
+            answer_lower = answer.lower()
+            if answer_lower in used_answers:
+                continue
+            if sent in used_sentences:
+                continue
+
+            # Build question with blank.
+            question_text = sent.replace(answer, "_____", 1)
+            if "_____" not in question_text:
+                continue
+
+            # Distractors: pick 3 words from candidate_distractors not equal to answer.
+            distractors = []
+            for d in candidate_distractors:
+                if d != answer_lower and d not in distractors:
+                    distractors.append(d)
+                if len(distractors) >= 3:
+                    break
+            if len(distractors) < 3:
+                # Pad with generic distractors.
+                for d in ["system", "process", "method", "model", "data"]:
+                    if d != answer_lower and d not in distractors:
+                        distractors.append(d)
+                    if len(distractors) >= 3:
+                        break
+            if len(distractors) < 3:
+                continue
+
+            options = [answer_lower] + distractors[:3]
+            # Shuffle options deterministically by rotating.
+            # Keep correct answer at a fixed position 0 for simplicity? Better shuffle.
+            import random
+            random.seed(hash(sent) % 10000)
+            random.shuffle(options)
+            correct_index = options.index(answer_lower)
+
+            questions.append({
+                "question": question_text,
+                "options": options,
+                "correct_index": correct_index,
+            })
+            used_sentences.add(sent)
+            used_answers.add(answer_lower)
+
+        if len(questions) < 3:
+            return {
+                "questions": [],
+                "count": 0,
+                "document": self.document_name or "uploaded PDF",
+                "error": "Insufficient PDF content to generate a quiz.",
+            }
+
+        return {
+            "questions": questions,
+            "count": len(questions),
+            "document": self.document_name or "uploaded PDF",
+            "error": None,
+        }
